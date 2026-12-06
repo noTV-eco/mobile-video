@@ -11,6 +11,30 @@ import 'package:noemt_video/models/video_models.dart';
 import 'package:noemt_video/ui/home_shell.dart';
 
 void main() {
+  test('Playback credentials require HTTPS and an exact platform domain boundary', () {
+    for (final url in [
+      'https://noemt.dev/stream',
+      'https://media.noemt.dev/stream',
+      'https://nested.media.noemt.dev/stream',
+    ]) {
+      expect(isTrustedPlaybackUrl(url), isTrue, reason: url);
+    }
+    for (final url in [
+      'http://noemt.dev/stream',
+      'http://media.noemt.dev/stream',
+      'https://googlevideo.com/stream',
+      'https://evilnoemt.dev/stream',
+      'https://noemt.dev.evil.example/stream',
+      'https://noemt.dev@evil.example/stream',
+      '//media.noemt.dev/stream',
+      '/stream',
+      'https://[invalid/stream',
+      '',
+    ]) {
+      expect(isTrustedPlaybackUrl(url), isFalse, reason: url);
+    }
+  });
+
   test('VideoItem & SponsorSegment parsing and matching', () {
     final item = VideoItem.fromJson({
       'id': 'dQw4w9WgXcQ',

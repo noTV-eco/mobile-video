@@ -7,6 +7,13 @@ String resolveMediaUrl(String raw) {
   return raw.startsWith('/') ? '$kMediaOrigin$raw' : '$kMediaOrigin/$raw';
 }
 
+// Only send session credentials to HTTPS endpoints on the platform domain.
+bool isTrustedPlaybackUrl(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'https') return false;
+  return uri.host == 'noemt.dev' || uri.host.endsWith('.noemt.dev');
+}
+
 class VideoItem {
   const VideoItem({
     required this.id,

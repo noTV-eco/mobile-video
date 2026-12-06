@@ -53,7 +53,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
       final ctrl = VideoPlayerController.networkUrl(
         Uri.parse(url),
-        httpHeaders: widget.api.authHeaders,
+        httpHeaders: isTrustedPlaybackUrl(url) ? widget.api.authHeaders : const <String, String>{},
       );
       await ctrl.initialize();
       if (widget.video.positionSec > 2) {

@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
         android:label="noTV Video"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
