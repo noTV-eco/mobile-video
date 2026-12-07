@@ -9,6 +9,16 @@ class UnauthorizedException implements Exception {
   const UnauthorizedException();
 }
 
+class ApiException implements Exception {
+  const ApiException(this.statusCode, this.message);
+
+  final int statusCode;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class VideoApi {
   VideoApi({required SsoClient sso, http.Client? httpClient})
       : this._(sso, httpClient ?? http.Client());
@@ -21,66 +31,174 @@ class VideoApi {
 
   Map<String, String> get authHeaders => _sso.authHeaders();
 
-  Future<Map<String, dynamic>> _getJson(String path) async {
+  /// Returns auth headers only for HTTPS noemt.dev URLs so cookies never leak to third parties.
+  Map<String, String> trustedHeadersFor(String url) =>
+      isTrustedPlaybackUrl(url) ? _sso.authHeaders() : const <String, String>{};
+
+  static String _extractErrorMessage(http.Response r) {
+    try {
+      final decoded = jsonDecode(r.body);
+      if (decoded is Map<String, dynamic>) {
+        final msg = (decoded['detail'] ?? decoded['error'] ?? decoded['message'])?.toString().trim();
+        if (msg != null && msg.isNotEmpty) return msg;
+      }
+    } catch (_) {}
+    return 'HTTP ${r.statusCode}';
+  }
+
+  Future<Map<String, dynamic>> _getJson(
+    String path, {
+    Duration timeout = const Duration(seconds: 45),
+  }) async {
     final uri = Uri.parse(path.startsWith('http') ? path : '$kMediaOrigin$path');
-    final r = await _http.get(uri, headers: _sso.authHeaders());
+    final r = await _http.get(uri, headers: _sso.authHeaders()).timeout(timeout);
     if (r.statusCode == 401) throw const UnauthorizedException();
     if (r.statusCode >= 400) {
-      throw Exception('HTTP ${r.statusCode}: ${r.body}');
+      throw ApiException(r.statusCode, _extractErrorMessage(r));
     }
     return jsonDecode(r.body) as Map<String, dynamic>;
   }
 
-  Future<Map<String, dynamic>> _postJson(String path, Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>> _postJson(
+    String path,
+    Map<String, dynamic> body, {
+    Duration timeout = const Duration(seconds: 45),
+  }) async {
     final uri = Uri.parse(path.startsWith('http') ? path : '$kMediaOrigin$path');
-    final r = await _http.post(
-      uri,
-      headers: _sso.authHeaders({'Content-Type': 'application/json'}),
-      body: jsonEncode(body),
-    );
+    final r = await _http
+        .post(
+          uri,
+          headers: _sso.mutatingMediaHeaders({'Content-Type': 'application/json'}),
+          body: jsonEncode(body),
+        )
+        .timeout(timeout);
     if (r.statusCode == 401) throw const UnauthorizedException();
     if (r.statusCode >= 400) {
-      throw Exception('HTTP ${r.statusCode}: ${r.body}');
+      throw ApiException(r.statusCode, _extractErrorMessage(r));
     }
+    if (r.body.trim().isEmpty) return const {'ok': true};
     return jsonDecode(r.body) as Map<String, dynamic>;
   }
 
-  Future<List<VideoItem>> feed({String query = ''}) async {
-    final q = query.trim().isEmpty ? '' : '?q=${Uri.encodeQueryComponent(query.trim())}';
-    final d = await _getJson('/app/api/feed$q');
-    final items = (d['items'] as List? ?? const []).whereType<Map<String, dynamic>>().map(VideoItem.fromJson);
+  Future<Map<String, dynamic>> _deleteJson(
+    String path, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final uri = Uri.parse(path.startsWith('http') ? path : '$kMediaOrigin$path');
+    final r = await _http
+        .delete(uri, headers: _sso.mutatingMediaHeaders())
+        .timeout(timeout);
+    if (r.statusCode == 401) throw const UnauthorizedException();
+    if (r.statusCode >= 400) {
+      throw ApiException(r.statusCode, _extractErrorMessage(r));
+    }
+    if (r.body.trim().isEmpty) return const {'ok': true};
+    return jsonDecode(r.body) as Map<String, dynamic>;
+  }
+
+  Future<List<VideoItem>> feed({String query = '', bool refresh = false}) async {
+    final params = <String>[];
+    if (query.trim().isNotEmpty) {
+      params.add('q=${Uri.encodeQueryComponent(query.trim())}');
+    }
+    if (refresh) {
+      params.add('refresh=1');
+    }
+    final qs = params.isEmpty ? '' : '?${params.join('&')}';
+    final d = await _getJson('/app/api/feed$qs');
+    final items = (d['items'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(VideoItem.fromJson);
     return items.where((v) => v.isPlayableVideo).toList();
   }
 
   Future<List<VideoItem>> feedMore() async {
     final d = await _postJson('/app/api/feed/more', const {});
-    final items = (d['items'] as List? ?? const []).whereType<Map<String, dynamic>>().map(VideoItem.fromJson);
+    final items = (d['items'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(VideoItem.fromJson);
     return items.where((v) => v.isPlayableVideo).toList();
   }
 
   Future<List<VideoItem>> subscriptions({bool refresh = false}) async {
     if (refresh) {
-      await _postJson('/app/api/feed/aggregated/refresh', const {});
+      await _postJson('/app/api/feed/aggregated/refresh', const {}, timeout: const Duration(seconds: 60));
     }
     final d = await _getJson('/app/api/feed/aggregated?limit=80');
-    final items = (d['items'] as List? ?? const []).whereType<Map<String, dynamic>>().map(VideoItem.fromJson);
+    final items = (d['items'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(VideoItem.fromJson);
     return items.where((v) => v.isPlayableVideo).toList();
   }
 
   Future<List<VideoItem>> continueWatching() async {
     final d = await _getJson('/app/api/video/progress');
-    final items = (d['items'] as List? ?? const []).whereType<Map<String, dynamic>>().map(VideoItem.fromJson);
+    final items = (d['items'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(VideoItem.fromJson);
     return items.where((v) => v.isPlayableVideo).toList();
   }
 
-  Future<ResolvedVideo> resolveVideo(String id, {int height = 1080}) async {
-    final d = await _getJson('/app/api/youtube/resolve?id=$id&height=$height');
+  Future<void> removeContinueWatching(String videoId) async {
+    await _deleteJson('/app/api/video/progress/${Uri.encodeComponent(videoId)}');
+  }
+
+  Future<ResolvedVideo> resolveVideo(
+    String id, {
+    int height = 1080,
+    bool refresh = false,
+  }) async {
+    final safeHeight = height.clamp(144, 1080);
+    final refreshParam = refresh ? '&refresh=1' : '';
+    final d = await _getJson(
+      '/app/api/youtube/resolve?id=${Uri.encodeQueryComponent(id)}&height=$safeHeight$refreshParam',
+      timeout: const Duration(seconds: 65),
+    );
     return ResolvedVideo.fromJson(id, d);
+  }
+
+  /// Fetches cached auto-subtitles or YouTube transcript. Returns `null` when unavailable (HTTP 404).
+  Future<AutoSubtitlesResult?> transcript(String videoId, {String language = ''}) async {
+    final langParam = language.trim().isNotEmpty
+        ? '&language=${Uri.encodeQueryComponent(language.trim())}'
+        : '';
+    try {
+      final d = await _getJson(
+        '/app/api/youtube/transcript?videoId=${Uri.encodeQueryComponent(videoId)}$langParam',
+        timeout: const Duration(seconds: 35),
+      );
+      return AutoSubtitlesResult.fromJson(videoId, d);
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
+  /// Triggers on-demand Whisper transcription & optional AI chaptering.
+  Future<AutoSubtitlesResult> generateAutoSubtitles(
+    String videoId, {
+    String language = '',
+    bool force = false,
+  }) async {
+    final payload = <String, dynamic>{
+      'videoId': videoId,
+      'force': force,
+      if (language.trim().isNotEmpty) 'language': language.trim(),
+    };
+    final d = await _postJson(
+      '/app/api/youtube/auto-subtitles',
+      payload,
+      timeout: const Duration(seconds: 185),
+    );
+    return AutoSubtitlesResult.fromJson(videoId, d);
   }
 
   Future<List<SponsorSegment>> sponsorSegments(String id) async {
     try {
-      final d = await _getJson('/app/api/youtube/segments?id=$id&categories=sponsor,intro,outro,selfpromo');
+      final d = await _getJson(
+        '/app/api/youtube/segments?id=${Uri.encodeQueryComponent(id)}&categories=sponsor,intro,outro,selfpromo',
+        timeout: const Duration(seconds: 15),
+      );
       return (d['segments'] as List? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(SponsorSegment.fromJson)
@@ -92,7 +210,10 @@ class VideoApi {
 
   Future<String?> rating(String id) async {
     try {
-      final d = await _getJson('/app/api/youtube/rating?videoId=$id');
+      final d = await _getJson(
+        '/app/api/youtube/rating?videoId=${Uri.encodeQueryComponent(id)}',
+        timeout: const Duration(seconds: 25),
+      );
       return d['rating']?.toString();
     } catch (_) {
       return null;
@@ -100,27 +221,54 @@ class VideoApi {
   }
 
   Future<String?> setRating(String id, String rating) async {
-    final d = await _postJson('/app/api/youtube/rating', {'videoId': id, 'rating': rating});
+    final d = await _postJson(
+      '/app/api/youtube/rating',
+      {'videoId': id, 'rating': rating},
+      timeout: const Duration(seconds: 65),
+    );
     return d['rating']?.toString();
   }
 
-  Future<List<CommentItem>> comments(String id) async {
-    final d = await _getJson('/app/api/youtube/comments?id=$id');
+  Future<List<CommentItem>> comments(
+    String id, {
+    String sort = 'top',
+    int limit = 20,
+    bool refresh = false,
+  }) async {
+    final safeSort = sort == 'new' ? 'new' : 'top';
+    final safeLimit = limit.clamp(20, 100);
+    final refreshParam = refresh ? '&refresh=1' : '';
+    final d = await _getJson(
+      '/app/api/youtube/comments?id=${Uri.encodeQueryComponent(id)}&sort=$safeSort&limit=$safeLimit$refreshParam',
+      timeout: const Duration(seconds: 55),
+    );
     return (d['comments'] as List? ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(CommentItem.fromJson)
         .toList();
   }
 
-  Future<void> postComment(String videoId, String text) async {
-    await _postJson('/app/api/youtube/comment', {'videoId': videoId, 'text': text.trim()});
+  Future<void> postComment(String videoId, String text, {String? parentId}) async {
+    final body = <String, dynamic>{
+      'videoId': videoId,
+      'text': text.trim(),
+      if (parentId != null && parentId.isNotEmpty) 'parentId': parentId,
+    };
+    await _postJson('/app/api/youtube/comment', body, timeout: const Duration(seconds: 65));
   }
 
-  bool shouldReportWatch(String videoId, double positionSec, double durationSec, {String state = 'playing', bool isFinal = false, DateTime? now}) {
-    if (videoId.length != 11) return false;
+  bool shouldReportWatch(
+    String videoId,
+    double positionSec,
+    double durationSec, {
+    String state = 'playing',
+    bool isFinal = false,
+    DateTime? now,
+  }) {
+    if (!isValidVideoId(videoId)) return false;
     final t = now ?? DateTime.now();
     final prev = _watchReported[videoId];
-    bool trigger = false;
+    var trigger = false;
     if (prev == null) {
       trigger = positionSec >= 2.0 || isFinal;
     } else if (isFinal || (state == 'paused' && positionSec - prev.$2 >= 2.0)) {
@@ -168,8 +316,73 @@ class VideoApi {
     }
   }
 
+  // ---- noTV Continuity (/app/api/continuity/*) ----
+
+  Future<void> continuityHeartbeat({
+    required String deviceId,
+    required String deviceName,
+    String kind = 'phone',
+    ContinuitySnapshot? snapshot,
+  }) async {
+    await _postJson('/app/api/continuity/heartbeat', {
+      'deviceId': deviceId,
+      'deviceName': deviceName,
+      'kind': kind,
+      'snapshot': snapshot?.toJson(),
+    }, timeout: const Duration(seconds: 15));
+  }
+
+  Future<({List<ContinuitySession> sessions, double serverTime})> continuitySessions({
+    String deviceId = '',
+  }) async {
+    final qs = deviceId.isNotEmpty
+        ? '?deviceId=${Uri.encodeQueryComponent(deviceId)}'
+        : '';
+    final d = await _getJson('/app/api/continuity/sessions$qs', timeout: const Duration(seconds: 15));
+    final list = (d['sessions'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(ContinuitySession.fromJson)
+        .toList();
+    final serverTime = (d['serverTime'] as num?)?.toDouble() ?? 0.0;
+    return (sessions: list, serverTime: serverTime);
+  }
+
+  Future<Map<String, dynamic>> continuityHandoff({
+    required String targetDeviceId,
+    required ContinuitySnapshot snapshot,
+  }) async {
+    return _postJson('/app/api/continuity/handoff', {
+      'targetDeviceId': targetDeviceId,
+      'snapshot': snapshot.toJson(),
+    }, timeout: const Duration(seconds: 15));
+  }
+
+  Future<void> continuityQueueAdd({
+    required String targetDeviceId,
+    required ContinuityQueueItem item,
+    String mode = 'later',
+  }) async {
+    await _postJson('/app/api/continuity/queue/add', {
+      'targetDeviceId': targetDeviceId,
+      'item': item.toJson(),
+      'mode': mode == 'next' ? 'next' : 'later',
+    }, timeout: const Duration(seconds: 15));
+  }
+
+  Future<void> continuityAck({
+    required String handoffId,
+    required String deviceId,
+  }) async {
+    await _postJson('/app/api/continuity/ack', {
+      'handoffId': handoffId,
+      'deviceId': deviceId,
+    }, timeout: const Duration(seconds: 10));
+  }
+
+  // ---- TV Launcher remote fallback (/api/tv-launcher/*) ----
+
   Future<List<TvTarget>> tvDevices() async {
-    final d = await _getJson('/api/tv-launcher/mine');
+    final d = await _getJson('/api/tv-launcher/mine', timeout: const Duration(seconds: 15));
     return (d['devices'] as List? ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(TvTarget.fromJson)
@@ -181,6 +394,6 @@ class VideoApi {
       'device': deviceId,
       'action': 'video',
       'value': videoId,
-    });
+    }, timeout: const Duration(seconds: 15));
   }
 }
