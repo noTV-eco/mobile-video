@@ -22,6 +22,7 @@ class PlayerScreen extends StatefulWidget {
     this.attachVideoPlayer = true,
     this.onSeekForTest,
     this.onUnauthorized,
+    this.heroTag,
   });
 
   final VideoApi api;
@@ -34,6 +35,9 @@ class PlayerScreen extends StatefulWidget {
   final bool attachVideoPlayer;
   final void Function(Duration target)? onSeekForTest;
   final VoidCallback? onUnauthorized;
+
+  /// Hero tag of the thumbnail the player was opened from.
+  final Object? heroTag;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();

@@ -65,16 +65,16 @@ class NoemtTheme {
 
   /// Colors of segment markers (SponsorBlock categories).
   static Color segmentColor(String category) => switch (category) {
-        'sponsor' => const Color(0xFF00C566),
-        'selfpromo' => const Color(0xFFE5BF00),
-        'intro' => const Color(0xFF00B0E8),
-        'outro' => const Color(0xFF2F7DFF),
-        'interaction' => const Color(0xFFC03CF0),
-        'preview' => const Color(0xFF1C93D6),
-        'filler' => const Color(0xFF8A4DFF),
-        'music_offtopic' => const Color(0xFFFF9900),
-        _ => const Color(0xFF9E9E9E),
-      };
+    'sponsor' => const Color(0xFF00C566),
+    'selfpromo' => const Color(0xFFE5BF00),
+    'intro' => const Color(0xFF00B0E8),
+    'outro' => const Color(0xFF2F7DFF),
+    'interaction' => const Color(0xFFC03CF0),
+    'preview' => const Color(0xFF1C93D6),
+    'filler' => const Color(0xFF8A4DFF),
+    'music_offtopic' => const Color(0xFFFF9900),
+    _ => const Color(0xFF9E9E9E),
+  };
 
   static ThemeData light() => _build(Brightness.light);
   static ThemeData dark() => _build(Brightness.dark);
@@ -164,9 +164,7 @@ class NoemtTheme {
         surfaceTintColor: Colors.transparent,
         showDragHandle: true,
         dragHandleColor: scheme.onSurfaceVariant.withValues(alpha: 0.4),
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(Radii.xl)),
-        ),
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(Radii.xl))),
         clipBehavior: Clip.antiAlias,
       ),
       dialogTheme: DialogThemeData(
@@ -258,9 +256,8 @@ class NoemtTheme {
         elevation: 0,
         height: 68,
         iconTheme: WidgetStateProperty.resolveWith(
-          (states) => IconThemeData(
-            color: states.contains(WidgetState.selected) ? scheme.primary : scheme.onSurfaceVariant,
-          ),
+          (states) =>
+              IconThemeData(color: states.contains(WidgetState.selected) ? scheme.primary : scheme.onSurfaceVariant),
         ),
         labelTextStyle: WidgetStateProperty.resolveWith(
           (states) => text.labelMedium?.copyWith(

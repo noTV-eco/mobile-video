@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:noemt_video/l10n/app_strings.dart';
@@ -20,5 +22,17 @@ void main() {
     expect(AppStrings.normalizeLang('de-DE'), 'de');
     expect(AppStrings.normalizeLang('EN'), 'en');
     expect(AppStrings.forLanguage('de').tr('retry'), isNot('retry'));
+  });
+
+  test('every literal tr() key used in lib/ exists in both languages', () {
+    final used = <String>{};
+    final call = RegExp(r"\btr\(\s*'([a-z0-9_]+)'");
+    for (final f in Directory('lib').listSync(recursive: true).whereType<File>()) {
+      if (!f.path.endsWith('.dart')) continue;
+      used.addAll(call.allMatches(f.readAsStringSync()).map((m) => m[1]!));
+    }
+    expect(used, isNotEmpty);
+    final missing = used.where((k) => !AppStrings.enStrings.containsKey(k)).toList()..sort();
+    expect(missing, isEmpty, reason: 'keys used in code but missing in app_strings.dart');
   });
 }

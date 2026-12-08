@@ -1,15 +1,13 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../auth/sso_client.dart';
 import '../l10n/app_strings.dart';
+import '../theme.dart';
+import 'common.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({
-    super.key,
-    required this.sso,
-    required this.appTitle,
-    required this.onSignedIn,
-  });
+  const LoginScreen({super.key, required this.sso, required this.appTitle, required this.onSignedIn});
 
   final SsoClient sso;
   final String appTitle;
@@ -24,10 +22,12 @@ class _LoginScreenState extends State<LoginScreen> {
   final _password = TextEditingController();
   final _totp = TextEditingController();
   final _cookie = TextEditingController();
+  final _passwordFocus = FocusNode();
   bool _needs2fa = false;
   bool _showCookie = false;
   bool _obscurePassword = true;
   bool _busy = false;
+  bool _busyCookie = false;
   String? _error;
 
   @override
@@ -36,19 +36,26 @@ class _LoginScreenState extends State<LoginScreen> {
     _password.dispose();
     _totp.dispose();
     _cookie.dispose();
+    _passwordFocus.dispose();
     super.dispose();
+  }
+
+  void _fail(String message) {
+    HapticFeedback.mediumImpact();
+    setState(() => _error = message);
   }
 
   Future<void> _submit() async {
     final s = AppStrings.of(context);
+    FocusScope.of(context).unfocus();
     if (_needs2fa) {
       if (_totp.text.trim().isEmpty) {
-        setState(() => _error = s.tr('enter_2fa_code'));
+        _fail(s.tr('enter_2fa_code'));
         return;
       }
     } else {
       if (_email.text.trim().isEmpty || _password.text.isEmpty) {
-        setState(() => _error = s.tr('enter_email_password'));
+        _fail(s.tr('enter_email_password'));
         return;
       }
     }
@@ -63,6 +70,8 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       switch (res) {
         case LoginSuccess(:final session):
+          TextInput.finishAutofillContext();
+          HapticFeedback.lightImpact();
           widget.onSignedIn(session);
         case LoginNeeds2fa():
           setState(() {
@@ -70,10 +79,10 @@ class _LoginScreenState extends State<LoginScreen> {
             _totp.clear();
           });
         case LoginError(:final message):
-          setState(() => _error = message);
+          _fail(message);
       }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) _fail(friendlyError(e, s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -81,12 +90,14 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _submitCookie() async {
     final s = AppStrings.of(context);
+    FocusScope.of(context).unfocus();
     if (_cookie.text.trim().isEmpty) {
-      setState(() => _error = s.tr('enter_cookie'));
+      _fail(s.tr('enter_cookie'));
       return;
     }
     setState(() {
       _busy = true;
+      _busyCookie = true;
       _error = null;
     });
     try {
@@ -96,155 +107,274 @@ class _LoginScreenState extends State<LoginScreen> {
         case LoginSuccess(:final session):
           widget.onSignedIn(session);
         case LoginError(:final message):
-          setState(() => _error = message);
+          _fail(message);
         case LoginNeeds2fa():
           break;
       }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) _fail(friendlyError(e, s));
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyCookie = false;
+        });
+      }
     }
+  }
+
+  Widget _credentialsFields(AppStrings s) {
+    return AutofillGroup(
+      key: const ValueKey('credentials'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _email,
+            enabled: !_busy,
+            keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
+            autocorrect: false,
+            enableSuggestions: false,
+            autofillHints: const [AutofillHints.email, AutofillHints.username],
+            decoration: InputDecoration(
+              labelText: s.tr('email'),
+              prefixIcon: const Icon(Icons.alternate_email_rounded),
+            ),
+            onSubmitted: (_) => _passwordFocus.requestFocus(),
+          ),
+          const SizedBox(height: Insets.md),
+          TextField(
+            controller: _password,
+            focusNode: _passwordFocus,
+            enabled: !_busy,
+            obscureText: _obscurePassword,
+            textInputAction: TextInputAction.done,
+            autofillHints: const [AutofillHints.password],
+            decoration: InputDecoration(
+              labelText: s.tr('password'),
+              prefixIcon: const Icon(Icons.lock_outline_rounded),
+              suffixIcon: IconButton(
+                tooltip: _obscurePassword ? s.tr('show_password') : s.tr('hide_password'),
+                onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                icon: Icon(_obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+              ),
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _twoFactorFields(AppStrings s) {
+    final theme = Theme.of(context);
+    return Column(
+      key: const ValueKey('2fa'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(s.tr('two_fa_title'), style: theme.textTheme.titleSmall),
+        const SizedBox(height: Insets.xs),
+        Text(
+          s.tr('two_fa_hint'),
+          style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: Insets.lg),
+        TextField(
+          controller: _totp,
+          enabled: !_busy,
+          autofocus: true,
+          keyboardType: TextInputType.visiblePassword,
+          textInputAction: TextInputAction.done,
+          autocorrect: false,
+          enableSuggestions: false,
+          autofillHints: const [AutofillHints.oneTimeCode],
+          textAlign: TextAlign.center,
+          style: theme.textTheme.titleLarge?.copyWith(
+            letterSpacing: 6,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+          decoration: InputDecoration(labelText: s.tr('two_fa_code')),
+          onSubmitted: (_) => _submit(),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    final form = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Center(child: AppLogo(size: 88)),
+        const SizedBox(height: Insets.lg),
+        Text(widget.appTitle, textAlign: TextAlign.center, style: theme.textTheme.headlineSmall),
+        const SizedBox(height: Insets.xs),
+        Text(
+          s.tr('app_tagline'),
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: Insets.xxl),
+        if (!_needs2fa) ...[
+          Text(s.tr('sign_in_subtitle'), style: theme.textTheme.titleSmall),
+          const SizedBox(height: Insets.md),
+        ],
+        AnimatedSwitcher(
+          duration: Motion.medium,
+          switchInCurve: Motion.standard,
+          transitionBuilder: (child, anim) => FadeTransition(
+            opacity: anim,
+            child: SlideTransition(
+              position: Tween(begin: const Offset(0.04, 0), end: Offset.zero).animate(anim),
+              child: child,
+            ),
+          ),
+          child: _needs2fa ? _twoFactorFields(s) : _credentialsFields(s),
+        ),
+        AnimatedSize(
+          duration: Motion.medium,
+          curve: Motion.standard,
+          alignment: Alignment.topCenter,
+          child: _error == null
+              ? const SizedBox(width: double.infinity)
+              : Padding(
+                  padding: const EdgeInsets.only(top: Insets.md),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Container(
+                      padding: const EdgeInsets.all(Insets.md),
+                      decoration: BoxDecoration(color: scheme.errorContainer, borderRadius: Radii.mdAll),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(Icons.play_circle_filled_rounded, color: scheme.primary, size: 32),
-                          const SizedBox(width: 10),
+                          Icon(Icons.error_outline_rounded, size: 20, color: scheme.onErrorContainer),
+                          const SizedBox(width: Insets.sm),
                           Expanded(
                             child: Text(
-                              widget.appTitle,
-                              style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+                              _error!,
+                              style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onErrorContainer),
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 6),
-                      Text(s.tr('sign_in_subtitle'), style: Theme.of(context).textTheme.bodySmall),
-                      const SizedBox(height: 20),
-                      if (!_needs2fa) ...[
-                        TextField(
-                          controller: _email,
-                          enabled: !_busy,
-                          keyboardType: TextInputType.emailAddress,
-                          textInputAction: TextInputAction.next,
-                          autofillHints: const [AutofillHints.email],
-                          decoration: InputDecoration(
-                            labelText: s.tr('email'),
-                            border: const OutlineInputBorder(),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _password,
-                          enabled: !_busy,
-                          obscureText: _obscurePassword,
-                          textInputAction: TextInputAction.done,
-                          autofillHints: const [AutofillHints.password],
-                          decoration: InputDecoration(
-                            labelText: s.tr('password'),
-                            border: const OutlineInputBorder(),
-                            suffixIcon: IconButton(
-                              onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
-                              icon: Icon(_obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-                            ),
-                          ),
-                          onSubmitted: (_) => _submit(),
-                        ),
-                      ] else ...[
-                        Text(s.tr('two_fa_hint'), style: Theme.of(context).textTheme.bodySmall),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _totp,
-                          enabled: !_busy,
-                          keyboardType: TextInputType.number,
-                          autofillHints: const [AutofillHints.oneTimeCode],
-                          decoration: InputDecoration(
-                            labelText: s.tr('two_fa_code'),
-                            border: const OutlineInputBorder(),
-                          ),
-                          onSubmitted: (_) => _submit(),
-                        ),
-                      ],
-                      if (_error != null) ...[
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: scheme.errorContainer,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            _error!,
-                            style: TextStyle(color: scheme.onErrorContainer, fontSize: 13),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 16),
-                      FilledButton(
-                        onPressed: _busy ? null : _submit,
-                        child: _busy
-                            ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                            : Text(_needs2fa ? s.tr('verify_2fa') : s.tr('sign_in')),
-                      ),
-                      if (_needs2fa) ...[
-                        const SizedBox(height: 6),
-                        TextButton(
-                          onPressed: _busy
-                              ? null
-                              : () {
-                                  widget.sso.clearPending2fa();
-                                  setState(() {
-                                    _needs2fa = false;
-                                    _error = null;
-                                  });
-                                },
-                          child: Text(s.tr('back_to_sign_in')),
-                        ),
-                      ],
-                      TextButton(
-                        onPressed: _busy ? null : () => setState(() => _showCookie = !_showCookie),
-                        child: Text(s.tr('use_cookie_instead')),
-                      ),
-                      if (_showCookie) ...[
-                        TextField(
-                          controller: _cookie,
-                          enabled: !_busy,
-                          decoration: InputDecoration(
-                            labelText: s.tr('cookie_label'),
-                            border: const OutlineInputBorder(),
-                          ),
-                          onSubmitted: (_) => _submitCookie(),
-                        ),
-                        const SizedBox(height: 8),
-                        OutlinedButton(
-                          onPressed: _busy ? null : _submitCookie,
-                          child: Text(s.tr('connect_with_cookie')),
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
                 ),
-              ),
-            ),
+        ),
+        const SizedBox(height: Insets.lg),
+        FilledButton(
+          onPressed: _busy ? null : _submit,
+          child: AnimatedSwitcher(
+            duration: Motion.fast,
+            child: _busy && !_busyCookie
+                ? SizedBox(
+                    key: const ValueKey('busy'),
+                    height: 20,
+                    width: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2.5, color: scheme.onSurface.withValues(alpha: 0.6)),
+                  )
+                : Text(_needs2fa ? s.tr('verify_2fa') : s.tr('sign_in'), key: ValueKey(_needs2fa)),
+          ),
+        ),
+        if (_needs2fa) ...[
+          const SizedBox(height: Insets.xs),
+          TextButton(
+            onPressed: _busy
+                ? null
+                : () {
+                    widget.sso.clearPending2fa();
+                    setState(() {
+                      _needs2fa = false;
+                      _error = null;
+                    });
+                  },
+            child: Text(s.tr('back_to_sign_in')),
+          ),
+        ] else ...[
+          const SizedBox(height: Insets.md),
+          Text(
+            s.tr('sign_in_help'),
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ],
+        const SizedBox(height: Insets.lg),
+        const Divider(),
+        TextButton.icon(
+          onPressed: _busy ? null : () => setState(() => _showCookie = !_showCookie),
+          icon: AnimatedRotation(
+            turns: _showCookie ? 0.5 : 0,
+            duration: Motion.medium,
+            child: const Icon(Icons.expand_more_rounded),
+          ),
+          label: Text(s.tr('use_cookie_instead'), textAlign: TextAlign.center),
+          style: TextButton.styleFrom(foregroundColor: scheme.onSurfaceVariant),
+        ),
+        AnimatedSize(
+          duration: Motion.medium,
+          curve: Motion.standard,
+          alignment: Alignment.topCenter,
+          child: !_showCookie
+              ? const SizedBox(width: double.infinity)
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SizedBox(height: Insets.sm),
+                    TextField(
+                      controller: _cookie,
+                      enabled: !_busy,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: InputDecoration(
+                        labelText: s.tr('cookie_label'),
+                        prefixIcon: const Icon(Icons.key_rounded),
+                      ),
+                      onSubmitted: (_) => _submitCookie(),
+                    ),
+                    const SizedBox(height: Insets.sm),
+                    OutlinedButton(
+                      onPressed: _busy ? null : _submitCookie,
+                      child: _busyCookie
+                          ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2.5))
+                          : Text(s.tr('connect_with_cookie')),
+                    ),
+                  ],
+                ),
+        ),
+      ],
+    );
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: NoemtTheme.overlayStyleFor(theme.brightness),
+      child: Scaffold(
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 600;
+              return SingleChildScrollView(
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: EdgeInsets.symmetric(horizontal: wide ? Insets.xl : Insets.lg, vertical: Insets.xl),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight - Insets.xl * 2),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 420),
+                      child: wide
+                          ? Card(
+                              child: Padding(padding: const EdgeInsets.all(Insets.xxl), child: form),
+                            )
+                          : form,
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ),
