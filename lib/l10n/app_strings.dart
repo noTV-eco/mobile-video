@@ -207,6 +207,8 @@ class AppStrings {
     'follow_playback': 'Follow playback',
     'comments_failed': 'Could not load comments.',
     'loading': 'Loading…',
+    'playback_position': 'Playback position',
+    'playback_settings': 'Playback settings',
   };
 
   static const Map<String, String> deStrings = {
@@ -376,6 +378,8 @@ class AppStrings {
     'follow_playback': 'Wiedergabe folgen',
     'comments_failed': 'Kommentare konnten nicht geladen werden.',
     'loading': 'Lädt…',
+    'playback_position': 'Wiedergabeposition',
+    'playback_settings': 'Wiedergabe-Einstellungen',
   };
 }
 
