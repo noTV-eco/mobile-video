@@ -9,6 +9,7 @@ import 'package:noemt_video/api/video_api.dart';
 import 'package:noemt_video/auth/sso_client.dart';
 import 'package:noemt_video/models/video_models.dart';
 import 'package:noemt_video/ui/home_shell.dart';
+import 'package:noemt_video/ui/home_widgets.dart';
 
 void main() {
   test('Playback credentials require HTTPS and an exact platform domain boundary', () {
@@ -79,7 +80,7 @@ void main() {
     expect(calls.where((p) => p == '/app/api/youtube/watch-history').length, 2);
   });
 
-  testWidgets('VideoHomeShell adapts between Phone NavigationBar and Tablet NavigationRail', (tester) async {
+  testWidgets('VideoHomeShell adapts between the phone nav bar and the tablet NavigationRail', (tester) async {
     final mockClient = MockClient((req) async => http.Response(jsonEncode({'items': []}), 200));
     final sso = SsoClient(httpClient: mockClient, store: MemoryCookieStore());
     final api = VideoApi(sso: sso, httpClient: mockClient);
@@ -89,16 +90,18 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    await tester.pumpWidget(MaterialApp(
-      home: VideoHomeShell(api: api, sso: sso, session: session, onSignedOut: () {}),
-    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VideoHomeShell(api: api, sso: sso, session: session, onSignedOut: () {}),
+      ),
+    );
     await tester.pumpAndSettle();
-    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byType(CinemaNavBar), findsOneWidget);
     expect(find.byType(NavigationRail), findsNothing);
 
     tester.view.physicalSize = const Size(1000, 800);
     await tester.pumpAndSettle();
     expect(find.byType(NavigationRail), findsOneWidget);
-    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.byType(CinemaNavBar), findsNothing);
   });
 }

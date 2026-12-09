@@ -11,7 +11,9 @@ import 'package:noemt_video/auth/sso_client.dart';
 import 'package:noemt_video/l10n/app_strings.dart';
 import 'package:noemt_video/theme.dart';
 import 'package:noemt_video/ui/common.dart';
+import 'package:noemt_video/models/video_models.dart';
 import 'package:noemt_video/ui/home_shell.dart';
+import 'package:noemt_video/ui/home_widgets.dart';
 import 'package:noemt_video/ui/login_screen.dart';
 
 const _session = SessionInfo(authenticated: true, email: 'me@noemt.dev', language: 'en');
@@ -87,6 +89,7 @@ void main() {
     _ignoreImageErrors();
     var calls = 0;
     final deps = _apiWith((req) async {
+      if (req.url.path == '/app/api/video/progress') return http.Response(jsonEncode({'items': []}), 200);
       calls++;
       if (calls == 1) return http.Response(jsonEncode({'error': 'boom'}), 503);
       return http.Response(
@@ -128,6 +131,13 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+    // The banner and the rail come first; the grid follows below them.
+    final feed = find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first;
+    for (var i = 0; i < 8 && find.byType(VideoCard).evaluate().isEmpty; i++) {
+      await tester.drag(feed, const Offset(0, -300));
+      await tester.pumpAndSettle();
+    }
+    expect(tester.takeException(), isNull);
     expect(find.byType(VideoCard), findsWidgets);
 
     _setSize(tester, const Size(1280, 800));
@@ -160,7 +170,7 @@ void main() {
 
     await tester.pumpWidget(_app(VideoHomeShell(api: deps.api, sso: deps.sso, session: _session, onSignedOut: () {})));
     await tester.pumpAndSettle();
-    await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.byIcon(Icons.history_rounded)));
+    await tester.tap(find.descendant(of: find.byType(CinemaNavBar), matching: find.byIcon(Icons.history_rounded)));
     await tester.pumpAndSettle();
     expect(find.text('Half watched'), findsOneWidget);
 
@@ -183,7 +193,7 @@ void main() {
 
     await tester.pumpWidget(_app(VideoHomeShell(api: deps.api, sso: deps.sso, session: _session, onSignedOut: () {})));
     await tester.pumpAndSettle();
-    await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.byIcon(Icons.search_rounded)));
+    await tester.tap(find.descendant(of: find.byType(CinemaNavBar), matching: find.byIcon(Icons.search_rounded)));
     await tester.pumpAndSettle();
     expect(find.text(_en.tr('search_prompt_title')), findsOneWidget);
 
@@ -208,10 +218,9 @@ void main() {
       _app(VideoHomeShell(api: deps.api, sso: deps.sso, session: _session, onSignedOut: () => signedOut = true)),
     );
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.descendant(of: find.byType(NavigationBar), matching: find.byIcon(Icons.person_outline_rounded)),
-    );
+    await tester.tap(find.byTooltip(_en.tr('nav_account')).first);
     await tester.pumpAndSettle();
+    expect(find.byType(AccountSheet), findsOneWidget);
     await tester.tap(find.text(_en.tr('sign_out')));
     await tester.pumpAndSettle();
     expect(find.text(_en.tr('sign_out_confirm_title')), findsOneWidget);
@@ -240,6 +249,101 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(_en.tr('enter_email_password')), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('home features the first video and shows the continue rail', (tester) async {
+    _setSize(tester, const Size(400, 1800));
+    _ignoreImageErrors();
+    final deps = _apiWith((req) async {
+      if (req.url.path == '/app/api/video/progress') {
+        return http.Response(
+          jsonEncode({
+            'items': [
+              {..._video('resume00001', 'Half way there'), 'positionSec': 300, 'durationSec': 900},
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response(
+        jsonEncode({
+          'items': [for (var i = 0; i < 4; i++) _video('abcdefghij$i', 'Feed video $i')],
+        }),
+        200,
+      );
+    });
+
+    await tester.pumpWidget(_app(VideoHomeShell(api: deps.api, sso: deps.sso, session: _session, onSignedOut: () {})));
+    await tester.pumpAndSettle();
+    expect(find.byType(FeaturedHero), findsOneWidget);
+    expect(find.text('Feed video 0'), findsOneWidget, reason: 'the banner shows the first video');
+    expect(find.byType(VideoCard), findsNWidgets(3), reason: 'the rest go into the grid');
+    expect(find.byType(ContinueCard), findsOneWidget);
+    expect(find.text(_en.tr('time_left_min', {'min': '10'})), findsOneWidget);
+    expect(find.text(_en.tr('section_continue')), findsOneWidget);
+  });
+
+  testWidgets('short feeds skip the banner and an empty rail stays hidden', (tester) async {
+    _setSize(tester, const Size(400, 800));
+    _ignoreImageErrors();
+    final deps = _apiWith((req) async {
+      if (req.url.path == '/app/api/video/progress') return http.Response(jsonEncode({'items': []}), 200);
+      return http.Response(
+        jsonEncode({
+          'items': [_video('abcdefghij0', 'Only one')],
+        }),
+        200,
+      );
+    });
+
+    await tester.pumpWidget(_app(VideoHomeShell(api: deps.api, sso: deps.sso, session: _session, onSignedOut: () {})));
+    await tester.pumpAndSettle();
+    expect(find.byType(FeaturedHero), findsNothing);
+    expect(find.byType(VideoCard), findsOneWidget);
+    expect(find.byType(ContinueCard), findsNothing);
+    expect(find.text(_en.tr('section_continue')), findsNothing);
+  });
+
+  testWidgets('home works in dark mode at 1.3x text without overflow', (tester) async {
+    _setSize(tester, const Size(360, 740));
+    _ignoreImageErrors();
+    final deps = _apiWith(
+      (_) async => http.Response(
+        jsonEncode({
+          'items': [
+            for (var i = 0; i < 5; i++)
+              {..._video('abcdefghij$i', 'A long title that needs two lines on a phone $i'), 'progress': 0.4},
+          ],
+        }),
+        200,
+      ),
+    );
+    await tester.pumpWidget(
+      AppStringsScope(
+        strings: _en,
+        child: MaterialApp(
+          theme: NoemtTheme.dark(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.3)),
+            child: child!,
+          ),
+          home: VideoHomeShell(api: deps.api, sso: deps.sso, session: _session, onSignedOut: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(FeaturedHero), findsOneWidget);
+  });
+
+  test('remaining time reads naturally', () {
+    const v = VideoItem(id: 'abcdefghij0', title: 't', positionSec: 60, durationSec: 60 * 13);
+    expect(remainingLabel(v, _en), _en.tr('time_left_min', {'min': '12'}));
+    const long = VideoItem(id: 'abcdefghij0', title: 't', positionSec: 10, durationSec: 3 * 3600);
+    expect(remainingLabel(long, _en), _en.tr('time_left_hm', {'h': '3', 'min': '0'}));
+    const pct = VideoItem(id: 'abcdefghij0', title: 't', progress: 0.25);
+    expect(remainingLabel(pct, _en), _en.tr('percent_watched', {'percent': '25'}));
+    expect(remainingLabel(const VideoItem(id: 'abcdefghij0', title: 't'), _en), isNull);
   });
 
   test('friendlyError maps failures to readable text', () {
