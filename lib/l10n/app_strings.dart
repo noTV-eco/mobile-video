@@ -209,6 +209,18 @@ class AppStrings {
     'loading': 'Loading…',
     'playback_position': 'Playback position',
     'playback_settings': 'Playback settings',
+    'wordmark_video': 'VIDEO',
+    'featured': 'Featured',
+    'section_continue': 'Continue watching',
+    'section_for_you': 'For you',
+    'section_latest': 'Latest from your channels',
+    'see_all': 'See all',
+    'time_left_min': '{min} min left',
+    'time_left_hm': '{h} h {min} min left',
+    'percent_watched': '{percent}% watched',
+    'resume': 'Resume',
+    'login_headline': 'Lights down. Press play.',
+    'login_welcome': 'Welcome back',
   };
 
   static const Map<String, String> deStrings = {
@@ -380,6 +392,18 @@ class AppStrings {
     'loading': 'Lädt…',
     'playback_position': 'Wiedergabeposition',
     'playback_settings': 'Wiedergabe-Einstellungen',
+    'wordmark_video': 'VIDEO',
+    'featured': 'Im Fokus',
+    'section_continue': 'Weiterschauen',
+    'section_for_you': 'Für dich',
+    'section_latest': 'Neu von deinen Kanälen',
+    'see_all': 'Alle',
+    'time_left_min': 'noch {min} Min.',
+    'time_left_hm': 'noch {h} Std. {min} Min.',
+    'percent_watched': '{percent} % gesehen',
+    'resume': 'Fortsetzen',
+    'login_headline': 'Licht aus. Film ab.',
+    'login_welcome': 'Willkommen zurück',
   };
 }
 
