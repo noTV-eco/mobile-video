@@ -80,7 +80,7 @@ void main() {
     expect(calls.where((p) => p == '/app/api/youtube/watch-history').length, 2);
   });
 
-  testWidgets('VideoHomeShell adapts between the phone nav bar and the tablet NavigationRail', (tester) async {
+  testWidgets('VideoHomeShell uses the same top tabs on phones and tablets', (tester) async {
     final mockClient = MockClient((req) async => http.Response(jsonEncode({'items': []}), 200));
     final sso = SsoClient(httpClient: mockClient, store: MemoryCookieStore());
     final api = VideoApi(sso: sso, httpClient: mockClient);
@@ -96,12 +96,21 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byType(CinemaNavBar), findsOneWidget);
-    expect(find.byType(NavigationRail), findsNothing);
+    expect(find.byType(TabBar), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
 
     tester.view.physicalSize = const Size(1000, 800);
     await tester.pumpAndSettle();
-    expect(find.byType(NavigationRail), findsOneWidget);
-    expect(find.byType(CinemaNavBar), findsNothing);
+    expect(find.byType(TabBar), findsOneWidget);
+    expect(find.byType(NavigationRail), findsNothing);
+  });
+
+  test('groupByChannel keeps channels with several videos and leaves the rest in order', () {
+    VideoItem v(String id, String channel) => VideoItem(id: id, title: id, channel: channel);
+    final items = [v('a1', 'A'), v('b1', 'B'), v('a2', 'A'), v('c1', ''), v('d1', 'D'), v('a3', 'A'), v('b2', 'B')];
+    final g = groupByChannel(items);
+    expect(g.channels.map((c) => c.channel), ['A', 'B']);
+    expect(g.channels.first.videos.map((x) => x.id), ['a1', 'a2', 'a3']);
+    expect(g.rest.map((x) => x.id), ['c1', 'd1']);
   });
 }

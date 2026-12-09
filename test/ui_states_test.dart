@@ -76,11 +76,11 @@ void main() {
 
     await tester.pumpWidget(_app(VideoHomeShell(api: deps.api, sso: deps.sso, session: _session, onSignedOut: () {})));
     await tester.pump();
-    expect(find.byType(VideoCardSkeleton), findsWidgets);
+    expect(find.byType(ChannelRowSkeleton), findsWidgets);
 
     gate.complete(http.Response(jsonEncode({'items': []}), 200));
     await tester.pumpAndSettle();
-    expect(find.byType(VideoCardSkeleton), findsNothing);
+    expect(find.byType(ChannelRowSkeleton), findsNothing);
     expect(find.text(_en.tr('empty_feed_title')), findsOneWidget);
   });
 
@@ -107,18 +107,22 @@ void main() {
 
     await tester.tap(find.text(_en.tr('retry')));
     await tester.pumpAndSettle();
-    expect(find.byType(VideoCard), findsOneWidget);
+    expect(find.byType(VideoRow), findsOneWidget);
     expect(find.text('First video'), findsOneWidget);
   });
 
-  testWidgets('grid has no overflow at 320 dp and 2x text, and uses more columns on tablets', (tester) async {
+  testWidgets('channel rows and lists fit 320 dp at 2x text; tablets put list rows side by side', (tester) async {
     _ignoreImageErrors();
     final deps = _apiWith(
-      (_) async => http.Response(
+      (req) async => http.Response(
         jsonEncode({
           'items': [
+            if (req.url.path != '/app/api/video/progress')
             for (var i = 0; i < 6; i++)
-              _video('abcdefghij$i', 'A very long video title that will definitely need to be ellipsized $i'),
+              {
+                ..._video('abcdefghij$i', 'A very long video title that will definitely need to be ellipsized $i'),
+                if (i >= 3) 'channel': 'Channel number $i',
+              },
           ],
         }),
         200,
@@ -131,21 +135,22 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    // The banner and the rail come first; the grid follows below them.
+    expect(find.byType(ChannelRow), findsOneWidget);
+    expect(find.byType(StripTile), findsWidgets);
     final feed = find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first;
-    for (var i = 0; i < 8 && find.byType(VideoCard).evaluate().isEmpty; i++) {
+    for (var i = 0; i < 8 && find.byType(VideoRow).evaluate().isEmpty; i++) {
       await tester.drag(feed, const Offset(0, -300));
       await tester.pumpAndSettle();
     }
     expect(tester.takeException(), isNull);
-    expect(find.byType(VideoCard), findsWidgets);
+    expect(find.byType(VideoRow), findsWidgets);
 
-    _setSize(tester, const Size(1280, 800));
+    _setSize(tester, const Size(1280, 1600));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    final first = tester.getTopLeft(find.byType(VideoCard).at(0));
-    final second = tester.getTopLeft(find.byType(VideoCard).at(1));
-    expect(first.dy, second.dy, reason: 'tablet grid shows cards side by side');
+    final first = tester.getTopLeft(find.byType(VideoRow).at(0));
+    final second = tester.getTopLeft(find.byType(VideoRow).at(1));
+    expect(first.dy, second.dy, reason: 'tablet list shows rows side by side');
   });
 
   testWidgets('continue watching removes an item from the overflow menu', (tester) async {
@@ -170,7 +175,10 @@ void main() {
 
     await tester.pumpWidget(_app(VideoHomeShell(api: deps.api, sso: deps.sso, session: _session, onSignedOut: () {})));
     await tester.pumpAndSettle();
-    await tester.tap(find.descendant(of: find.byType(CinemaNavBar), matching: find.byIcon(Icons.history_rounded)));
+    // The tab strip scrolls when the labels are wide (the test font is).
+    await tester.ensureVisible(find.text(_en.tr('nav_continue')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(_en.tr('nav_continue')));
     await tester.pumpAndSettle();
     expect(find.text('Half watched'), findsOneWidget);
 
@@ -193,7 +201,7 @@ void main() {
 
     await tester.pumpWidget(_app(VideoHomeShell(api: deps.api, sso: deps.sso, session: _session, onSignedOut: () {})));
     await tester.pumpAndSettle();
-    await tester.tap(find.descendant(of: find.byType(CinemaNavBar), matching: find.byIcon(Icons.search_rounded)));
+    await tester.tap(find.byTooltip(_en.tr('nav_search')));
     await tester.pumpAndSettle();
     expect(find.text(_en.tr('search_prompt_title')), findsOneWidget);
 
@@ -251,7 +259,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('home features the first video and shows the continue rail', (tester) async {
+  testWidgets('home groups the feed by channel and shows continue watching', (tester) async {
     _setSize(tester, const Size(400, 1800));
     _ignoreImageErrors();
     final deps = _apiWith((req) async {
@@ -267,7 +275,10 @@ void main() {
       }
       return http.Response(
         jsonEncode({
-          'items': [for (var i = 0; i < 4; i++) _video('abcdefghij$i', 'Feed video $i')],
+          'items': [
+            for (var i = 0; i < 4; i++) _video('abcdefghij$i', 'Feed video $i'),
+            {..._video('abcdefghij9', 'Single video'), 'channel': 'Another channel'},
+          ],
         }),
         200,
       );
@@ -275,15 +286,21 @@ void main() {
 
     await tester.pumpWidget(_app(VideoHomeShell(api: deps.api, sso: deps.sso, session: _session, onSignedOut: () {})));
     await tester.pumpAndSettle();
-    expect(find.byType(FeaturedHero), findsOneWidget);
-    expect(find.text('Feed video 0'), findsOneWidget, reason: 'the banner shows the first video');
-    expect(find.byType(VideoCard), findsNWidgets(3), reason: 'the rest go into the grid');
-    expect(find.byType(ContinueCard), findsOneWidget);
-    expect(find.text(_en.tr('time_left_min', {'min': '10'})), findsOneWidget);
     expect(find.text(_en.tr('section_continue')), findsOneWidget);
+    expect(find.text(_en.tr('time_left_min', {'min': '10'})), findsOneWidget);
+    expect(find.byType(ChannelRow), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(ChannelRow), matching: find.text('A channel with a fairly long name')),
+      findsOneWidget,
+      reason: 'channel name heads its row',
+    );
+    expect(find.byType(StripTile), findsWidgets);
+    expect(find.text(_en.tr('video_count', {'count': '4'})), findsOneWidget);
+    expect(find.text(_en.tr('section_more_videos')), findsOneWidget);
+    expect(find.text('Single video'), findsOneWidget);
   });
 
-  testWidgets('short feeds skip the banner and an empty rail stays hidden', (tester) async {
+  testWidgets('a lone video goes to the list and an empty continue section stays hidden', (tester) async {
     _setSize(tester, const Size(400, 800));
     _ignoreImageErrors();
     final deps = _apiWith((req) async {
@@ -298,9 +315,8 @@ void main() {
 
     await tester.pumpWidget(_app(VideoHomeShell(api: deps.api, sso: deps.sso, session: _session, onSignedOut: () {})));
     await tester.pumpAndSettle();
-    expect(find.byType(FeaturedHero), findsNothing);
-    expect(find.byType(VideoCard), findsOneWidget);
-    expect(find.byType(ContinueCard), findsNothing);
+    expect(find.byType(ChannelRow), findsNothing);
+    expect(find.byType(VideoRow), findsOneWidget);
     expect(find.text(_en.tr('section_continue')), findsNothing);
   });
 
@@ -333,7 +349,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(find.byType(FeaturedHero), findsOneWidget);
+    expect(find.byType(ChannelRow), findsOneWidget);
   });
 
   test('remaining time reads naturally', () {

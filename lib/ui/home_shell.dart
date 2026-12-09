@@ -32,31 +32,40 @@ class VideoHomeShell extends StatefulWidget {
 }
 
 class _VideoHomeShellState extends State<VideoHomeShell> with SingleTickerProviderStateMixin {
-  static const _tabCount = 4;
   static const _homeTab = 0;
   static const _subsTab = 1;
-  static const _searchTab = 2;
-  static const _continueTab = 3;
+  static const _continueTab = 2;
 
-  int _tab = 0;
-  final Set<int> _visited = {0};
+  late final TabController _tabs = TabController(length: 3, vsync: this)..addListener(_onTabChanged);
   final _feedKey = GlobalKey<VideoFeedViewState>();
   final _subsKey = GlobalKey<VideoFeedViewState>();
   final _continueKey = GlobalKey<VideoFeedViewState>();
-  final _searchResultsKey = GlobalKey<VideoFeedViewState>();
-  final _railKey = GlobalKey<ContinueRailState>();
-  final _searchCtrl = TextEditingController();
-  final _searchFocus = FocusNode();
-  late final AnimationController _tabFade = AnimationController(vsync: this, duration: Motion.medium, value: 1);
-  String _query = '';
+  final _continueSectionKey = GlobalKey<ContinueSectionState>();
+  int _indexAtPointerDown = 0;
   bool _signingOut = false;
 
   @override
   void dispose() {
-    _searchCtrl.dispose();
-    _searchFocus.dispose();
-    _tabFade.dispose();
+    _tabs.dispose();
     super.dispose();
+  }
+
+  void _onTabChanged() {
+    if (_tabs.indexIsChanging) return;
+    // Continue Watching changes as you watch: refresh silently when shown.
+    if (_tabs.index == _continueTab) _continueKey.currentState?.refresh(silent: true);
+  }
+
+  void _onTabTap(int i) {
+    HapticFeedback.selectionClick();
+    if (i != _indexAtPointerDown) return;
+    // Tapping the open tab again scrolls to the top and refreshes it.
+    final key = switch (i) {
+      _homeTab => _feedKey,
+      _subsTab => _subsKey,
+      _ => _continueKey,
+    };
+    key.currentState?.scrollToTopAndRefresh();
   }
 
   /// Closes sheets, dialogs and the player so the sign-in screen is not hidden behind them.
@@ -84,36 +93,12 @@ class _VideoHomeShellState extends State<VideoHomeShell> with SingleTickerProvid
     unawaited(AccountSheet.show(context, session: widget.session, onSignOut: _signOut));
   }
 
-  void _selectTab(int i) {
-    HapticFeedback.selectionClick();
-    if (i == _tab) {
-      // Re-selecting a tab scrolls to top and refreshes it.
-      final key = switch (i) {
-        _homeTab => _feedKey,
-        _subsTab => _subsKey,
-        _continueTab => _continueKey,
-        _ => null,
-      };
-      key?.currentState?.scrollToTopAndRefresh();
-      if (i == _searchTab) _searchFocus.requestFocus();
-      return;
-    }
-    setState(() {
-      _tab = i;
-      _visited.add(i);
-    });
-    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    if (!reduceMotion) unawaited(_tabFade.forward(from: 0.35));
-    // Continue Watching changes as you watch: refresh silently when shown.
-    if (i == _continueTab) _continueKey.currentState?.refresh(silent: true);
-  }
-
   Future<void> _openVideo(VideoItem v, String heroTag) async {
     HapticFeedback.lightImpact();
-    FocusScope.of(context).unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
     await Navigator.of(context).push(
       MaterialPageRoute(
-        // The watch page is a dark "theater" in both themes.
+        // The watch page is dark in both themes.
         builder: (_) => Theme(
           data: NoemtTheme.dark(),
           child: PlayerScreen(
@@ -127,203 +112,217 @@ class _VideoHomeShellState extends State<VideoHomeShell> with SingleTickerProvid
     );
     if (!mounted) return;
     _continueKey.currentState?.refresh(silent: true);
-    unawaited(_railKey.currentState?.reload());
+    unawaited(_continueSectionKey.currentState?.reload());
   }
 
-  void _runSearch() {
-    final q = _searchCtrl.text.trim();
-    FocusScope.of(context).unfocus();
-    if (q.isEmpty) return;
-    if (q == _query) {
-      _searchResultsKey.currentState?.refresh();
-    } else {
-      setState(() => _query = q);
-    }
-  }
-
-  Widget get _accountButton => AccountButton(session: widget.session, onPressed: _openAccount);
-
-  Widget _searchTabBody(AppStrings s) {
-    final theme = Theme.of(context);
-    final wide = MediaQuery.sizeOf(context).width >= 600;
-    final pad = wide ? Insets.xl : Insets.lg;
-    return Column(
-      children: [
-        SafeArea(
-          bottom: false,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(pad, Insets.sm, pad - Insets.sm, 0),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      s.tr('nav_search'),
-                      style: theme.textTheme.headlineLarge?.copyWith(fontSize: 32),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-                _accountButton,
-              ],
-            ),
-          ),
+  void _openSearch() {
+    HapticFeedback.selectionClick();
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => SearchScreen(api: widget.api, onOpen: _openVideo, onUnauthorized: _handleUnauthorized),
         ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(pad, Insets.md, pad, Insets.sm),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 720),
-              child: ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _searchCtrl,
-                builder: (_, value, _) => TextField(
-                  controller: _searchCtrl,
-                  focusNode: _searchFocus,
-                  textInputAction: TextInputAction.search,
-                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w500),
-                  decoration: InputDecoration(
-                    hintText: s.tr('search_hint'),
-                    prefixIcon: const Padding(
-                      padding: EdgeInsets.only(left: Insets.xs),
-                      child: Icon(Icons.search_rounded),
-                    ),
-                    border: const OutlineInputBorder(borderRadius: Radii.pillAll, borderSide: BorderSide.none),
-                    enabledBorder: const OutlineInputBorder(borderRadius: Radii.pillAll, borderSide: BorderSide.none),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: Radii.pillAll,
-                      borderSide: BorderSide(color: theme.colorScheme.primary, width: 1.6),
-                    ),
-                    suffixIcon: value.text.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: s.tr('clear_search'),
-                            icon: const Icon(Icons.close_rounded),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              _searchFocus.requestFocus();
-                            },
-                          ),
-                  ),
-                  onSubmitted: (_) => _runSearch(),
-                ),
-              ),
-            ),
-          ),
-        ),
-        Expanded(
-          child: AnimatedSwitcher(
-            duration: Motion.medium,
-            child: _query.isEmpty
-                ? Padding(
-                    key: const ValueKey('prompt'),
-                    padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
-                    child: StateMessage(
-                      icon: Icons.manage_search_rounded,
-                      title: s.tr('search_prompt_title'),
-                      message: s.tr('search_prompt'),
-                    ),
-                  )
-                : VideoFeedView(
-                    key: _searchResultsKey,
-                    heroScope: 'search-$_query',
-                    api: widget.api,
-                    loader: (_) => widget.api.feed(query: _query),
-                    onOpen: _openVideo,
-                    onUnauthorized: _handleUnauthorized,
-                    emptyIcon: Icons.search_off_rounded,
-                    emptyTitle: s.tr('empty_search_title'),
-                    emptyMessage: s.tr('empty_search_hint'),
-                  ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 
-  Widget _tabBody(int i, AppStrings s) {
-    if (!_visited.contains(i)) return const SizedBox.shrink();
-    switch (i) {
-      case _homeTab:
-        return VideoFeedView(
-          key: _feedKey,
-          heroScope: 'feed',
-          api: widget.api,
-          loader: (refresh) {
-            if (refresh) unawaited(_railKey.currentState?.reload());
-            return widget.api.feed(refresh: refresh);
-          },
-          loadMore: widget.api.feedMore,
-          onOpen: _openVideo,
-          onUnauthorized: _handleUnauthorized,
-          featureFirst: true,
-          header: (context, featured, tag) => HomeHeroAppBar(
-            featured: featured,
-            headers: widget.api.authHeaders,
-            heroTag: tag ?? '',
-            onPlay: () {
-              if (featured != null && tag != null) unawaited(_openVideo(featured, tag));
-            },
-            account: _accountButton,
+  Widget _home(AppStrings s) {
+    return VideoFeedView(
+      key: _feedKey,
+      api: widget.api,
+      loader: (refresh) {
+        if (refresh) unawaited(_continueSectionKey.currentState?.reload());
+        return widget.api.feed(refresh: refresh);
+      },
+      loadMore: widget.api.feedMore,
+      onUnauthorized: _handleUnauthorized,
+      skeleton: FeedSkeleton.channels,
+      leading: [
+        SliverToBoxAdapter(
+          child: ContinueSection(
+            key: _continueSectionKey,
+            api: widget.api,
+            onOpen: _openVideo,
+            onSeeAll: () => _tabs.animateTo(_continueTab),
           ),
-          belowHeader: [
-            SliverToBoxAdapter(
-              child: ContinueRail(
-                key: _railKey,
-                api: widget.api,
-                onOpen: _openVideo,
-                onSeeAll: () => _selectTab(_continueTab),
+        ),
+      ],
+      content: (context, items, _) => channelSlivers(
+        context: context,
+        items: items,
+        headers: widget.api.authHeaders,
+        heroScope: 'feed',
+        onOpen: _openVideo,
+        restTitle: s.tr('section_more_videos'),
+      ),
+      emptyIcon: Icons.video_library_outlined,
+      emptyTitle: s.tr('empty_feed_title'),
+      emptyMessage: s.tr('empty_feed_hint'),
+    );
+  }
+
+  Widget _subscriptions(AppStrings s) {
+    return VideoFeedView(
+      key: _subsKey,
+      api: widget.api,
+      loader: (refresh) async {
+        final items = await widget.api.subscriptions(refresh: refresh);
+        if (refresh && items.isNotEmpty) {
+          await VideoNotifications.instance.notifyUpload(items.first);
+        }
+        return items;
+      },
+      onUnauthorized: _handleUnauthorized,
+      skeleton: FeedSkeleton.channels,
+      content: (context, items, _) => channelSlivers(
+        context: context,
+        items: items,
+        headers: widget.api.authHeaders,
+        heroScope: 'subs',
+        onOpen: _openVideo,
+        restTitle: s.tr('section_more_uploads'),
+      ),
+      emptyIcon: Icons.subscriptions_outlined,
+      emptyTitle: s.tr('empty_subscriptions_title'),
+      emptyMessage: s.tr('empty_subscriptions'),
+    );
+  }
+
+  Widget _continue(AppStrings s) {
+    return VideoFeedView(
+      key: _continueKey,
+      api: widget.api,
+      loader: (_) => widget.api.continueWatching(),
+      onUnauthorized: _handleUnauthorized,
+      onRemove: widget.api.removeContinueWatching,
+      skeleton: FeedSkeleton.rows,
+      content: (context, items, remove) => [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(
+            pagePadding(MediaQuery.sizeOf(context).width),
+            Insets.sm,
+            pagePadding(MediaQuery.sizeOf(context).width) - Insets.sm,
+            0,
+          ),
+          sliver: VideoRowList(
+            items: items,
+            headers: widget.api.authHeaders,
+            heroScope: 'continue',
+            onOpen: _openVideo,
+            large: true,
+            menuFor: (v) => [(Icons.remove_circle_outline_rounded, s.tr('remove_from_continue'), () => remove(v))],
+          ),
+        ),
+      ],
+      emptyIcon: Icons.history_rounded,
+      emptyTitle: s.tr('empty_continue_title'),
+      emptyMessage: s.tr('empty_continue'),
+      emptyActionLabel: s.tr('browse_videos'),
+      onEmptyAction: () => _tabs.animateTo(_homeTab),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final theme = Theme.of(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final pad = pagePadding(width);
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: NoemtTheme.overlayStyleFor(theme.brightness),
+      child: Scaffold(
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(pad, Insets.xs, pad - Insets.sm, 0),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: Text(
+                          s.tr('app_title'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleLarge,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: s.tr('nav_search'),
+                      icon: const Icon(Icons.search_rounded),
+                      onPressed: _openSearch,
+                    ),
+                    AccountButton(session: widget.session, onPressed: _openAccount),
+                  ],
+                ),
+              ),
+            ),
+            Listener(
+              onPointerDown: (_) => _indexAtPointerDown = _tabs.index,
+              child: TabBar(
+                controller: _tabs,
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                padding: EdgeInsets.symmetric(horizontal: pad - Insets.md),
+                labelPadding: const EdgeInsets.symmetric(horizontal: Insets.md),
+                onTap: _onTabTap,
+                tabs: [
+                  Tab(text: s.tr('nav_home')),
+                  Tab(text: s.tr('nav_subscriptions')),
+                  Tab(text: s.tr('nav_continue')),
+                ],
+              ),
+            ),
+            Expanded(
+              child: TabBarView(
+                controller: _tabs,
+                children: [_home(s), _subscriptions(s), _continue(s)],
               ),
             ),
           ],
-          gridTitle: s.tr('section_for_you'),
-          emptyIcon: Icons.video_library_outlined,
-          emptyTitle: s.tr('empty_feed_title'),
-          emptyMessage: s.tr('empty_feed_hint'),
-        );
-      case _subsTab:
-        return VideoFeedView(
-          key: _subsKey,
-          heroScope: 'subs',
-          api: widget.api,
-          loader: (refresh) async {
-            final items = await widget.api.subscriptions(refresh: refresh);
-            if (refresh && items.isNotEmpty) {
-              await VideoNotifications.instance.notifyUpload(items.first);
-            }
-            return items;
-          },
-          onOpen: _openVideo,
-          onUnauthorized: _handleUnauthorized,
-          header: (_, _, _) => CinemaSliverHeader(
-            title: s.tr('nav_subscriptions'),
-            eyebrow: s.tr('section_latest'),
-            actions: [_accountButton],
-          ),
-          emptyIcon: Icons.subscriptions_outlined,
-          emptyTitle: s.tr('empty_subscriptions_title'),
-          emptyMessage: s.tr('empty_subscriptions'),
-        );
-      case _searchTab:
-        return _searchTabBody(s);
-      default:
-        return VideoFeedView(
-          key: _continueKey,
-          heroScope: 'continue',
-          api: widget.api,
-          loader: (_) => widget.api.continueWatching(),
-          onOpen: _openVideo,
-          onUnauthorized: _handleUnauthorized,
-          onRemove: widget.api.removeContinueWatching,
-          header: (_, _, _) => CinemaSliverHeader(title: s.tr('section_continue'), actions: [_accountButton]),
-          emptyIcon: Icons.history_rounded,
-          emptyTitle: s.tr('empty_continue_title'),
-          emptyMessage: s.tr('empty_continue'),
-          emptyActionLabel: s.tr('browse_videos'),
-          onEmptyAction: () => _selectTab(_homeTab),
-        );
+        ),
+      ),
+    );
+  }
+}
+
+/// Search as its own page: a field at the top, results as rows below.
+class SearchScreen extends StatefulWidget {
+  const SearchScreen({super.key, required this.api, required this.onOpen, required this.onUnauthorized});
+
+  final VideoApi api;
+  final OpenVideo onOpen;
+  final Future<void> Function() onUnauthorized;
+
+  @override
+  State<SearchScreen> createState() => _SearchScreenState();
+}
+
+class _SearchScreenState extends State<SearchScreen> {
+  final _ctrl = TextEditingController();
+  final _focus = FocusNode();
+  final _resultsKey = GlobalKey<VideoFeedViewState>();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _run() {
+    final q = _ctrl.text.trim();
+    _focus.unfocus();
+    if (q.isEmpty) return;
+    if (q == _query) {
+      _resultsKey.currentState?.refresh();
+    } else {
+      setState(() => _query = q);
     }
   }
 
@@ -331,92 +330,135 @@ class _VideoHomeShellState extends State<VideoHomeShell> with SingleTickerProvid
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final theme = Theme.of(context);
-    final isTablet = MediaQuery.sizeOf(context).width >= 600;
-    final List<CinemaNavItem> navItems = [
-      (icon: Icons.home_outlined, selectedIcon: Icons.home_rounded, label: s.tr('nav_home')),
-      (icon: Icons.subscriptions_outlined, selectedIcon: Icons.subscriptions_rounded, label: s.tr('nav_subscriptions')),
-      (icon: Icons.search_rounded, selectedIcon: Icons.saved_search_rounded, label: s.tr('nav_search')),
-      (icon: Icons.history_rounded, selectedIcon: Icons.restore_rounded, label: s.tr('nav_continue')),
-    ];
-
-    final body = FadeTransition(
-      opacity: CurvedAnimation(parent: _tabFade, curve: Motion.standard),
-      child: IndexedStack(
-        index: _tab,
-        children: [for (var i = 0; i < _tabCount; i++) TickerMode(enabled: i == _tab, child: _tabBody(i, s))],
-      ),
-    );
-
+    final pad = pagePadding(MediaQuery.sizeOf(context).width);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: NoemtTheme.overlayStyleFor(theme.brightness),
       child: Scaffold(
-        extendBody: !isTablet,
-        body: isTablet
-            ? Row(
-                children: [
-                  SafeArea(
-                    right: false,
-                    child: NavigationRail(
-                      selectedIndex: _tab,
-                      labelType: NavigationRailLabelType.all,
-                      groupAlignment: -0.7,
-                      minWidth: 88,
-                      leading: const Padding(
-                        padding: EdgeInsets.only(top: Insets.md, bottom: Insets.lg),
-                        child: AppLogo(size: 40),
-                      ),
-                      onDestinationSelected: _selectTab,
-                      destinations: [
-                        for (final item in navItems)
-                          NavigationRailDestination(
-                            icon: Icon(item.icon),
-                            selectedIcon: Icon(item.selectedIcon),
-                            label: Text(item.label),
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(Insets.xs, Insets.sm, pad, Insets.sm),
+                child: Row(
+                  children: [
+                    BackButton(onPressed: () => Navigator.of(context).maybePop()),
+                    const SizedBox(width: Insets.xs),
+                    Expanded(
+                      child: ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _ctrl,
+                        builder: (_, value, _) => TextField(
+                          controller: _ctrl,
+                          focusNode: _focus,
+                          autofocus: true,
+                          textInputAction: TextInputAction.search,
+                          decoration: InputDecoration(
+                            hintText: s.tr('search_hint'),
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            border: const OutlineInputBorder(borderRadius: Radii.pillAll, borderSide: BorderSide.none),
+                            enabledBorder: const OutlineInputBorder(
+                              borderRadius: Radii.pillAll,
+                              borderSide: BorderSide.none,
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: Radii.pillAll,
+                              borderSide: BorderSide(color: theme.colorScheme.primary, width: 1.5),
+                            ),
+                            suffixIcon: value.text.isEmpty
+                                ? null
+                                : IconButton(
+                                    tooltip: s.tr('clear_search'),
+                                    icon: const Icon(Icons.close_rounded),
+                                    onPressed: () {
+                                      _ctrl.clear();
+                                      _focus.requestFocus();
+                                    },
+                                  ),
                           ),
-                      ],
+                          onSubmitted: (_) => _run(),
+                        ),
+                      ),
                     ),
-                  ),
-                  Expanded(child: body),
-                ],
-              )
-            : body,
-        bottomNavigationBar: isTablet
-            ? null
-            : CinemaNavBar(items: navItems, selectedIndex: _tab, onSelected: _selectTab),
+                  ],
+                ),
+              ),
+            ),
+            Expanded(
+              child: _query.isEmpty
+                  ? StateMessage(
+                      icon: Icons.search_rounded,
+                      title: s.tr('search_prompt_title'),
+                      message: s.tr('search_prompt'),
+                    )
+                  : VideoFeedView(
+                      key: _resultsKey,
+                      source: _query,
+                      api: widget.api,
+                      loader: (_) => widget.api.feed(query: _query),
+                      onUnauthorized: widget.onUnauthorized,
+                      skeleton: FeedSkeleton.rows,
+                      content: (context, items, _) => [
+                        SliverPadding(
+                          padding: EdgeInsets.symmetric(horizontal: pad),
+                          sliver: VideoRowList(
+                            items: items,
+                            headers: widget.api.authHeaders,
+                            heroScope: 'search-$_query',
+                            onOpen: widget.onOpen,
+                          ),
+                        ),
+                      ],
+                      emptyIcon: Icons.search_off_rounded,
+                      emptyTitle: s.tr('empty_search_title'),
+                      emptyMessage: s.tr('empty_search_hint'),
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
-/// A remote video list with skeleton, empty, error and pull-to-refresh states.
+/// Which placeholder a [VideoFeedView] shows while it loads.
+enum FeedSkeleton { channels, rows }
+
+/// Builds the content slivers of a loaded list. `remove` drops an item
+/// (optimistically) when the view has an `onRemove`.
+typedef FeedContentBuilder =
+    List<Widget> Function(BuildContext context, List<VideoItem> items, void Function(VideoItem video) remove);
+
+/// A remote video list with placeholder, empty, error and pull-to-refresh states.
 class VideoFeedView extends StatefulWidget {
   const VideoFeedView({
     super.key,
     required this.api,
     required this.loader,
-    required this.onOpen,
     required this.onUnauthorized,
-    required this.heroScope,
+    required this.content,
     required this.emptyIcon,
     required this.emptyTitle,
+    this.skeleton = FeedSkeleton.rows,
+    this.source = '',
     this.emptyMessage,
     this.emptyActionLabel,
     this.onEmptyAction,
     this.loadMore,
     this.onRemove,
-    this.header,
-    this.featureFirst = false,
-    this.belowHeader = const [],
-    this.gridTitle,
+    this.leading = const [],
   });
 
   final VideoApi api;
 
   /// Loads the list. `refresh` is true for pull-to-refresh / re-select.
   final Future<List<VideoItem>> Function(bool refresh) loader;
-  final Future<void> Function(VideoItem video, String heroTag) onOpen;
   final Future<void> Function() onUnauthorized;
-  final String heroScope;
+  final FeedContentBuilder content;
+  final FeedSkeleton skeleton;
+
+  /// Identifies what is loaded (e.g. a search query); a change starts over.
+  final String source;
   final IconData emptyIcon;
   final String emptyTitle;
   final String? emptyMessage;
@@ -427,27 +469,14 @@ class VideoFeedView extends StatefulWidget {
   final Future<List<VideoItem>> Function()? loadMore;
   final Future<void> Function(String videoId)? onRemove;
 
-  /// Top sliver (an app bar). Gets the featured video and its hero tag when
-  /// [featureFirst] is set and the list is long enough.
-  final Widget Function(BuildContext context, VideoItem? featured, String? heroTag)? header;
-
-  /// Shows the first video as a banner instead of in the grid.
-  final bool featureFirst;
-
-  /// Slivers between the header and the grid (content state only).
-  final List<Widget> belowHeader;
-
-  /// Section title above the grid (content state only).
-  final String? gridTitle;
-
-  /// Minimum list length before the first video becomes the banner.
-  static const int featureMinItems = 3;
+  /// Slivers above the content (content state only).
+  final List<Widget> leading;
 
   @override
   State<VideoFeedView> createState() => VideoFeedViewState();
 }
 
-class VideoFeedViewState extends State<VideoFeedView> {
+class VideoFeedViewState extends State<VideoFeedView> with AutomaticKeepAliveClientMixin {
   final _scroll = ScrollController();
   final _refreshKey = GlobalKey<RefreshIndicatorState>();
   List<VideoItem> _items = const [];
@@ -457,8 +486,8 @@ class VideoFeedViewState extends State<VideoFeedView> {
   Object? _error;
   int _generation = 0;
 
-  /// Cards built before this moment animate in (staggered); later ones don't.
-  DateTime _entranceUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
@@ -469,7 +498,7 @@ class VideoFeedViewState extends State<VideoFeedView> {
   @override
   void didUpdateWidget(VideoFeedView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.heroScope != widget.heroScope) {
+    if (oldWidget.source != widget.source) {
       // Same slot, different source (e.g. a new search query): start over.
       _items = const [];
       _loadedOnce = false;
@@ -507,7 +536,6 @@ class VideoFeedViewState extends State<VideoFeedView> {
       final items = await widget.loader(refresh);
       if (!mounted || gen != _generation) return;
       setState(() {
-        if (!_loadedOnce) _entranceUntil = DateTime.now().add(const Duration(milliseconds: 700));
         _items = _dedupe(items);
         _error = null;
         _loadedOnce = true;
@@ -597,167 +625,102 @@ class VideoFeedViewState extends State<VideoFeedView> {
       key: content ? _refreshKey : null,
       color: scheme.primary,
       backgroundColor: scheme.surfaceContainerHigh,
-      // Below the pinned header, not hidden behind it.
-      edgeOffset: widget.header == null ? 0 : MediaQuery.paddingOf(context).top + 64,
+      elevation: 0,
       onRefresh: () => _load(refresh: true),
       child: content ? Scrollbar(controller: _scroll, child: view) : view,
     );
   }
 
+  Widget _state(Widget message) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    return _scrollable([
+      SliverFillRemaining(
+        hasScrollBody: false,
+        child: Padding(padding: EdgeInsets.only(bottom: bottomInset), child: message),
+      ),
+    ]);
+  }
+
+  Widget _skeleton(AppStrings s) {
+    final pad = pagePadding(MediaQuery.sizeOf(context).width);
+    return Semantics(
+      label: s.tr('loading'),
+      child: ListView(
+        physics: const NeverScrollableScrollPhysics(),
+        padding: EdgeInsets.only(top: Insets.sm, left: widget.skeleton == FeedSkeleton.rows ? pad : 0, right: pad),
+        children: [
+          if (widget.skeleton == FeedSkeleton.channels)
+            for (var i = 0; i < 3; i++) const ChannelRowSkeleton()
+          else
+            for (var i = 0; i < 6; i++) const VideoRowSkeleton(),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final s = AppStrings.of(context);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final layout = VideoGridLayout.of(context, constraints.maxWidth);
-        final gridPadding = EdgeInsets.fromLTRB(layout.padding, Insets.sm, layout.padding, Insets.xl);
-        final featured = widget.featureFirst && _items.length >= VideoFeedView.featureMinItems ? _items.first : null;
-        final featuredTag = featured == null ? null : 'thumb-${widget.heroScope}-hero-${featured.id}';
-        Widget? header(VideoItem? f, String? tag) => widget.header?.call(context, f, tag);
 
-        final Widget child;
-        final String stateKey;
-        if (_items.isEmpty && _loading) {
-          stateKey = 'loading';
-          child = CustomScrollView(
-            physics: const NeverScrollableScrollPhysics(),
-            slivers: [
-              ?header(null, null),
-              SliverToBoxAdapter(
-                child: Semantics(
-                  label: s.tr('loading'),
-                  child: Shimmer(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (widget.featureFirst) const HeroSkeleton(),
-                        GridView.builder(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          padding: gridPadding,
-                          gridDelegate: layout.delegate,
-                          itemCount: layout.columns * 3,
-                          itemBuilder: (_, _) => const VideoCardSkeleton(),
-                        ),
-                      ],
-                    ),
+    final Widget child;
+    final String stateKey;
+    if (_items.isEmpty && _loading) {
+      stateKey = 'loading';
+      child = _skeleton(s);
+    } else if (_items.isEmpty && _error != null) {
+      stateKey = 'error';
+      child = _state(
+        StateMessage(
+          isError: true,
+          icon: Icons.cloud_off_rounded,
+          title: s.tr('error_title'),
+          message: friendlyError(_error!, s),
+          actionLabel: s.tr('retry'),
+          onAction: () => _load(refresh: true),
+        ),
+      );
+    } else if (_items.isEmpty) {
+      stateKey = 'empty';
+      child = _state(
+        StateMessage(
+          icon: widget.emptyIcon,
+          title: widget.emptyTitle,
+          message: widget.emptyMessage,
+          actionLabel: widget.emptyActionLabel,
+          onAction: widget.onEmptyAction,
+        ),
+      );
+    } else {
+      stateKey = 'content';
+      child = _scrollable([
+        ...widget.leading,
+        ...widget.content(context, _items, (v) => unawaited(_remove(v))),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(Insets.lg, Insets.lg, Insets.lg, Insets.xxl + bottomInset),
+            child: widget.loadMore == null
+                ? null
+                : Center(
+                    child: _loadingMore
+                        ? Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                              const SizedBox(width: Insets.md),
+                              Text(s.tr('loading_more')),
+                            ],
+                          )
+                        : OutlinedButton(onPressed: _loadMore, child: Text(s.tr('load_more'))),
                   ),
-                ),
-              ),
-            ],
-          );
-        } else if (_items.isEmpty && _error != null) {
-          stateKey = 'error';
-          child = _scrollable([
-            ?header(null, null),
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: Padding(
-                padding: EdgeInsets.only(bottom: bottomInset),
-                child: StateMessage(
-                  isError: true,
-                  icon: Icons.cloud_off_rounded,
-                  title: s.tr('error_title'),
-                  message: friendlyError(_error!, s),
-                  actionLabel: s.tr('retry'),
-                  onAction: () => _load(refresh: true),
-                ),
-              ),
-            ),
-          ]);
-        } else if (_items.isEmpty) {
-          stateKey = 'empty';
-          child = _scrollable([
-            ?header(null, null),
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: Padding(
-                padding: EdgeInsets.only(bottom: bottomInset),
-                child: StateMessage(
-                  icon: widget.emptyIcon,
-                  title: widget.emptyTitle,
-                  message: widget.emptyMessage,
-                  actionLabel: widget.emptyActionLabel,
-                  onAction: widget.onEmptyAction,
-                ),
-              ),
-            ),
-          ]);
-        } else {
-          stateKey = 'content';
-          final grid = featured == null ? _items : _items.sublist(1);
-          final animate = DateTime.now().isBefore(_entranceUntil);
-          child = _scrollable([
-            ?header(featured, featuredTag),
-            ...widget.belowHeader,
-            if (widget.gridTitle != null && grid.isNotEmpty)
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(layout.padding, Insets.xs, layout.padding - Insets.sm, Insets.xs),
-                sliver: SliverToBoxAdapter(child: SectionHeader(title: widget.gridTitle!)),
-              ),
-            SliverPadding(
-              padding: gridPadding.copyWith(bottom: widget.loadMore != null ? 0 : Insets.xl + bottomInset),
-              sliver: SliverGrid.builder(
-                gridDelegate: layout.delegate,
-                itemCount: grid.length,
-                itemBuilder: (ctx, i) {
-                  final v = grid[i];
-                  final tag = 'thumb-${widget.heroScope}-${v.id}';
-                  final card = VideoCard(
-                    key: ValueKey(v.id),
-                    video: v,
-                    headers: widget.api.authHeaders,
-                    heroTag: tag,
-                    onTap: () => widget.onOpen(v, tag),
-                    menuItems: [
-                      if (widget.onRemove != null)
-                        (Icons.remove_circle_outline_rounded, s.tr('remove_from_continue'), () => _remove(v)),
-                    ],
-                  );
-                  return animate ? EntranceFade(index: i, child: card) : card;
-                },
-              ),
-            ),
-            if (widget.loadMore != null)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(Insets.lg, Insets.lg, Insets.lg, Insets.xxl + bottomInset),
-                  child: Center(
-                    child: AnimatedSwitcher(
-                      duration: Motion.fast,
-                      child: _loadingMore
-                          ? Row(
-                              key: const ValueKey('more-busy'),
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2.5),
-                                ),
-                                const SizedBox(width: Insets.md),
-                                Text(s.tr('loading_more')),
-                              ],
-                            )
-                          : OutlinedButton.icon(
-                              key: const ValueKey('more'),
-                              icon: const Icon(Icons.expand_more_rounded),
-                              label: Text(s.tr('load_more')),
-                              onPressed: _loadMore,
-                            ),
-                    ),
-                  ),
-                ),
-              ),
-          ], content: true);
-        }
-        return AnimatedSwitcher(
-          duration: Motion.medium,
-          switchInCurve: Motion.standard,
-          child: KeyedSubtree(key: ValueKey(stateKey), child: child),
-        );
-      },
+          ),
+        ),
+      ], content: true);
+    }
+    return AnimatedSwitcher(
+      duration: Motion.fast,
+      child: KeyedSubtree(key: ValueKey(stateKey), child: child),
     );
   }
 }

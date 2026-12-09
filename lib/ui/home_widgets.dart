@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,601 +12,319 @@ import '../services/video_notifications.dart';
 import '../theme.dart';
 import 'common.dart';
 
-/// One destination of the [CinemaNavBar].
-typedef CinemaNavItem = ({IconData icon, IconData selectedIcon, String label});
+/// Opens a video; gets the hero tag of the artwork that was tapped.
+typedef OpenVideo = Future<void> Function(VideoItem video, String heroTag);
 
-/// Floating, translucent bottom bar for phones. The selected destination
-/// gets a gold pill; labels stay short and never wrap.
-class CinemaNavBar extends StatelessWidget {
-  const CinemaNavBar({super.key, required this.items, required this.selectedIndex, required this.onSelected});
+/// Widths at which the layout switches to the tablet arrangement.
+const double kWideLayout = 720;
 
-  final List<CinemaNavItem> items;
-  final int selectedIndex;
-  final ValueChanged<int> onSelected;
+/// Horizontal page padding for a given width.
+double pagePadding(double width) => width >= kWideLayout ? Insets.xl : Insets.lg;
 
-  static const double height = 66;
+/// Videos of one channel, in feed order.
+class ChannelGroup {
+  const ChannelGroup(this.channel, this.videos);
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-    return MediaQuery.withClampedTextScaling(
-      maxScaleFactor: 1.2,
-      child: SafeArea(
-        top: false,
-        minimum: const EdgeInsets.only(bottom: Insets.sm),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(Insets.lg, 0, Insets.lg, Insets.xs),
-          child: Center(
-            heightFactor: 1,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 520),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(height / 2),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
-                      blurRadius: 18,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(height / 2),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-                    child: Container(
-                      height: height,
-                      padding: const EdgeInsets.symmetric(horizontal: Insets.xs),
-                      decoration: BoxDecoration(
-                        color: (isDark ? Cinema.ink2 : Cinema.paper1).withValues(alpha: isDark ? 0.82 : 0.88),
-                        borderRadius: BorderRadius.circular(height / 2),
-                        border: Border.all(color: scheme.onSurface.withValues(alpha: isDark ? 0.08 : 0.06)),
-                      ),
-                      child: Row(
-                        children: [
-                          for (var i = 0; i < items.length; i++)
-                            Expanded(
-                              child: _NavButton(
-                                item: items[i],
-                                selected: i == selectedIndex,
-                                onTap: () => onSelected(i),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  final String channel;
+  final List<VideoItem> videos;
 }
 
-class _NavButton extends StatelessWidget {
-  const _NavButton({required this.item, required this.selected, required this.onTap});
+/// Splits [items] into channels with at least [minVideos] videos (in order of
+/// first appearance) and the remaining videos (in feed order).
+({List<ChannelGroup> channels, List<VideoItem> rest}) groupByChannel(List<VideoItem> items, {int minVideos = 2}) {
+  final byChannel = <String, List<VideoItem>>{};
+  for (final v in items) {
+    final key = v.channel.trim();
+    if (key.isEmpty) continue;
+    (byChannel[key] ??= []).add(v);
+  }
+  final channels = [
+    for (final e in byChannel.entries)
+      if (e.value.length >= minVideos) ChannelGroup(e.key, e.value),
+  ];
+  final grouped = {for (final c in channels) c.channel};
+  final rest = [
+    for (final v in items)
+      if (!grouped.contains(v.channel.trim())) v,
+  ];
+  return (channels: channels, rest: rest);
+}
 
-  final CinemaNavItem item;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final fg = selected ? scheme.primary : scheme.onSurfaceVariant;
-    return Semantics(
-      selected: selected,
-      button: true,
-      label: item.label,
-      excludeSemantics: true,
-      child: Tooltip(
-        message: item.label,
-        excludeFromSemantics: true,
-        child: InkResponse(
-          onTap: onTap,
-          radius: 36,
-          highlightShape: BoxShape.circle,
+/// The channel-led page body: one row per channel with a strip of its
+/// videos, then the remaining videos as a list under [restTitle].
+List<Widget> channelSlivers({
+  required BuildContext context,
+  required List<VideoItem> items,
+  required Map<String, String> headers,
+  required String heroScope,
+  required OpenVideo onOpen,
+  required String restTitle,
+}) {
+  final width = MediaQuery.sizeOf(context).width;
+  final pad = pagePadding(width);
+  final groups = groupByChannel(items);
+  return [
+    for (final (i, g) in groups.channels.indexed)
+      SliverToBoxAdapter(
+        child: ChannelRow(
+          key: ValueKey('channel-${g.channel}'),
+          group: g,
+          headers: headers,
+          heroScope: heroScope,
+          onOpen: onOpen,
+          showDivider: i > 0,
+        ),
+      ),
+    if (groups.rest.isNotEmpty) ...[
+      SliverPadding(
+        padding: EdgeInsets.fromLTRB(pad, groups.channels.isEmpty ? Insets.xs : Insets.lg, pad, 0),
+        sliver: SliverToBoxAdapter(
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              AnimatedContainer(
-                duration: Motion.medium,
-                curve: Motion.emphasized,
-                width: selected ? 52 : 36,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: selected ? scheme.primary.withValues(alpha: 0.16) : Colors.transparent,
-                  borderRadius: Radii.pillAll,
-                ),
-                child: AnimatedSwitcher(
-                  duration: Motion.fast,
-                  child: Icon(selected ? item.selectedIcon : item.icon, key: ValueKey(selected), size: 23, color: fg),
-                ),
-              ),
-              const SizedBox(height: 3),
-              AnimatedDefaultTextStyle(
-                duration: Motion.fast,
-                style: (theme.textTheme.labelSmall ?? const TextStyle()).copyWith(
-                  fontSize: 11,
-                  height: 1.1,
-                  fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
-                  color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
-                  letterSpacing: 0.2,
-                ),
-                child: Text(item.label, maxLines: 1, overflow: TextOverflow.ellipsis),
-              ),
+              if (groups.channels.isNotEmpty) const Divider(),
+              if (groups.channels.isNotEmpty) const SizedBox(height: Insets.sm),
+              SectionHeader(title: restTitle),
             ],
           ),
         ),
       ),
-    );
-  }
+      SliverPadding(
+        padding: EdgeInsets.symmetric(horizontal: pad),
+        sliver: VideoRowList(items: groups.rest, headers: headers, heroScope: heroScope, onOpen: onOpen),
+      ),
+    ],
+  ];
 }
 
-/// Round avatar with the account initial and a gold ring. Opens the account sheet.
-class AccountButton extends StatelessWidget {
-  const AccountButton({super.key, required this.session, required this.onPressed, this.size = 34});
+/// [VideoRow]s as a sliver: one column on phones, two side by side on tablets.
+class VideoRowList extends StatelessWidget {
+  const VideoRowList({
+    super.key,
+    required this.items,
+    required this.headers,
+    required this.heroScope,
+    required this.onOpen,
+    this.large = false,
+    this.menuFor,
+  });
 
-  final SessionInfo session;
-  final VoidCallback onPressed;
-  final double size;
-
-  static String initialOf(SessionInfo session) {
-    final name = (session.displayName?.trim().isNotEmpty ?? false)
-        ? session.displayName!.trim()
-        : (session.email ?? '');
-    return name.isNotEmpty ? name.characters.first.toUpperCase() : '?';
-  }
+  final List<VideoItem> items;
+  final Map<String, String> headers;
+  final String heroScope;
+  final OpenVideo onOpen;
+  final bool large;
+  final List<VideoMenuItem> Function(VideoItem video)? menuFor;
 
   @override
   Widget build(BuildContext context) {
-    final s = AppStrings.of(context);
-    return IconButton(
-      tooltip: s.tr('nav_account'),
-      onPressed: onPressed,
-      icon: AccountAvatar(initial: initialOf(session), size: size),
+    final columns = MediaQuery.sizeOf(context).width >= kWideLayout ? 2 : 1;
+    final rows = (items.length / columns).ceil();
+    Widget row(VideoItem v) {
+      final tag = 'thumb-$heroScope-${v.id}';
+      return VideoRow(
+        key: ValueKey(v.id),
+        video: v,
+        headers: headers,
+        heroTag: tag,
+        large: large,
+        onTap: () => onOpen(v, tag),
+        menuItems: menuFor?.call(v) ?? const [],
+      );
+    }
+
+    return SliverList.builder(
+      itemCount: rows,
+      itemBuilder: (context, r) {
+        if (columns == 1) return row(items[r]);
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var c = 0; c < columns; c++) ...[
+              if (c > 0) const SizedBox(width: Insets.xl),
+              Expanded(child: r * columns + c < items.length ? row(items[r * columns + c]) : const SizedBox()),
+            ],
+          ],
+        );
+      },
     );
   }
 }
 
-class AccountAvatar extends StatelessWidget {
-  const AccountAvatar({super.key, required this.initial, this.size = 34});
+/// One channel: its name, then a horizontal strip of its latest videos.
+/// On tablets the name sits in a column to the left of the strip.
+class ChannelRow extends StatelessWidget {
+  const ChannelRow({
+    super.key,
+    required this.group,
+    required this.headers,
+    required this.heroScope,
+    required this.onOpen,
+    this.showDivider = true,
+  });
 
-  final String initial;
-  final double size;
+  final ChannelGroup group;
+  final Map<String, String> headers;
+  final String heroScope;
+  final OpenVideo onOpen;
+  final bool showDivider;
 
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      padding: EdgeInsets.all(size * 0.06),
-      decoration: const BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: SweepGradient(colors: [Cinema.goldBright, Cinema.gold, Color(0xFFC77F0A), Cinema.goldBright]),
-      ),
-      child: DecoratedBox(
-        decoration: const BoxDecoration(shape: BoxShape.circle, color: Cinema.ink3),
-        child: Center(
-          child: MediaQuery.withNoTextScaling(
-            child: Text(
-              initial,
-              style: TextStyle(color: Cinema.goldBright, fontWeight: FontWeight.w800, fontSize: size * 0.42, height: 1),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Pinned header with a large condensed title that settles into the toolbar.
-class CinemaSliverHeader extends StatelessWidget {
-  const CinemaSliverHeader({super.key, required this.title, this.eyebrow, this.actions = const []});
-
-  final String title;
-  final String? eyebrow;
-  final List<Widget> actions;
+  static const double nameColumn = 180;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scaler = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3);
-    final expanded = 64 + scaler.scale(eyebrow == null ? 44 : 60);
-    return SliverAppBar(
-      pinned: true,
-      expandedHeight: expanded,
-      toolbarHeight: 64,
-      titleSpacing: Insets.lg,
-      actions: [
-        ...actions,
-        const SizedBox(width: Insets.sm),
-      ],
-      flexibleSpace: LayoutBuilder(
-        builder: (context, box) {
-          final top = MediaQuery.paddingOf(context).top;
-          final t = ((box.maxHeight - 64 - top) / (expanded - 64)).clamp(0.0, 1.0);
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              Positioned(
-                left: Insets.lg,
-                right: Insets.lg + 56.0 * actions.length * (1 - t),
-                bottom: Insets.md + 2,
-                child: MediaQuery(
-                  data: MediaQuery.of(context).copyWith(textScaler: scaler),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (eyebrow != null)
-                        ClipRect(
-                          child: Align(
-                            alignment: Alignment.bottomLeft,
-                            heightFactor: t,
-                            child: Opacity(
-                              opacity: t,
-                              child: Padding(
-                                padding: const EdgeInsets.only(bottom: Insets.xs),
-                                child: Text(eyebrow!.toUpperCase(), style: Cinema.eyebrow(context)),
-                              ),
-                            ),
-                          ),
-                        ),
-                      Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.headlineLarge?.copyWith(fontSize: 22 + 10 * t),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
+    final s = AppStrings.of(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final wide = width >= kWideLayout;
+    final pad = pagePadding(width);
+    final tileWidth = wide ? 248.0 : (width * 0.62).clamp(200.0, 260.0);
+    final stripHeight = StripTile.heightFor(tileWidth, MediaQuery.textScalerOf(context));
+
+    final name = Semantics(
+      header: true,
+      child: Text(
+        group.channel,
+        maxLines: wide ? 3 : 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.titleLarge,
+      ),
+    );
+    final count = Text(
+      s.tr('video_count', {'count': '${group.videos.length}'}),
+      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+    );
+    final strip = SizedBox(
+      height: stripHeight,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.only(left: wide ? 0 : pad, right: pad),
+        itemCount: group.videos.length,
+        separatorBuilder: (_, _) => const SizedBox(width: Insets.md),
+        itemBuilder: (context, i) {
+          final v = group.videos[i];
+          final tag = 'thumb-$heroScope-${v.id}';
+          return SizedBox(
+            width: tileWidth,
+            child: StripTile(video: v, headers: headers, heroTag: tag, onTap: () => onOpen(v, tag)),
           );
         },
       ),
     );
-  }
-}
 
-/// Height of the featured banner for a given width.
-double heroHeightFor(BuildContext context, double width) {
-  final top = MediaQuery.paddingOf(context).top;
-  final scaler = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.4);
-  if (width >= 600) return (top + 420 + scaler.scale(20)).clamp(0.0, 560.0);
-  return top + width * 9 / 16 + 120 + scaler.scale(96);
-}
-
-/// Home's collapsing header: the featured video fills it edge to edge, and
-/// it settles into a solid toolbar with the wordmark and the account button.
-class HomeHeroAppBar extends StatelessWidget {
-  const HomeHeroAppBar({
-    super.key,
-    required this.featured,
-    required this.headers,
-    required this.heroTag,
-    required this.onPlay,
-    required this.account,
-  });
-
-  final VideoItem? featured;
-  final Map<String, String> headers;
-  final Object heroTag;
-  final VoidCallback onPlay;
-  final Widget account;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final width = MediaQuery.sizeOf(context).width;
-    final v = featured;
-    return SliverLayoutBuilder(
-      builder: (context, constraints) {
-        final heroHeight = v == null ? 0.0 : heroHeightFor(context, constraints.crossAxisExtent);
-        final top = MediaQuery.paddingOf(context).top;
-        final collapsed = v == null || constraints.scrollOffset > heroHeight - kToolbarHeight - top - 24;
-        // While the dark banner is visible the status bar must stay light.
-        final overlay = NoemtTheme.overlayStyleFor(collapsed ? theme.brightness : Brightness.dark);
-        final fg = collapsed ? theme.colorScheme.onSurface : NoemtTheme.onVideo;
-        return SliverAppBar(
-          pinned: true,
-          expandedHeight: v == null ? null : heroHeight,
-          toolbarHeight: 64,
-          titleSpacing: width >= 600 ? Insets.xl : Insets.lg,
-          systemOverlayStyle: overlay,
-          backgroundColor: theme.colorScheme.surface,
-          foregroundColor: fg,
-          title: AnimatedSwitcher(
-            duration: Motion.fast,
-            child: BrandWordmark(key: ValueKey(collapsed), color: fg),
-          ),
-          actions: [
-            account,
-            const SizedBox(width: Insets.sm),
-          ],
-          flexibleSpace: v == null
-              ? null
-              : FlexibleSpaceBar(
-                  collapseMode: CollapseMode.parallax,
-                  background: FeaturedHero(video: v, headers: headers, heroTag: heroTag, onPlay: onPlay),
+    return Padding(
+      padding: const EdgeInsets.only(top: Insets.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (showDivider) Padding(padding: EdgeInsets.symmetric(horizontal: pad), child: const Divider()),
+          const SizedBox(height: Insets.md),
+          if (wide)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: EdgeInsets.only(left: pad, right: Insets.lg),
+                  child: SizedBox(
+                    width: nameColumn,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [name, const SizedBox(height: Insets.xs), count],
+                    ),
+                  ),
                 ),
-        );
-      },
+                Expanded(child: strip),
+              ],
+            )
+          else ...[
+            Padding(
+              padding: EdgeInsets.fromLTRB(pad, 0, pad, Insets.md),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Flexible(child: name),
+                  const SizedBox(width: Insets.sm),
+                  count,
+                ],
+              ),
+            ),
+            strip,
+          ],
+          const SizedBox(height: Insets.md),
+        ],
+      ),
     );
   }
 }
 
-/// The featured banner. Always a dark "screen", in light mode too; it fades
-/// into the page at the bottom edge.
-class FeaturedHero extends StatelessWidget {
-  const FeaturedHero({
-    super.key,
-    required this.video,
-    required this.headers,
-    required this.heroTag,
-    required this.onPlay,
-  });
-
-  final VideoItem video;
-  final Map<String, String> headers;
-  final Object heroTag;
-  final VoidCallback onPlay;
+/// Static placeholder for a channel row.
+class ChannelRowSkeleton extends StatelessWidget {
+  const ChannelRowSkeleton({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final s = AppStrings.of(context);
-    final page = Theme.of(context);
-    final dark = NoemtTheme.dark();
-    final v = video;
-    final meta = [v.channel, v.views, v.published].where((x) => x.isNotEmpty).join(' · ');
-    return LayoutBuilder(
-      builder: (context, box) {
-        final wide = box.maxWidth >= 600;
-        final pad = wide ? Insets.xl : Insets.lg;
-        // On phones the artwork keeps its 16:9 frame at the top; on tablets it fills.
-        final top = MediaQuery.paddingOf(context).top;
-        final artHeight = wide ? box.maxHeight : top + box.maxWidth * 9 / 16 + 72;
-        final pageBg = page.colorScheme.surface;
-        // On a light page the banner is a dark "screen" with rounded lower
-        // corners; on a dark page it simply dissolves into the black.
-        final lightPage = page.brightness == Brightness.light;
-        return Theme(
-          data: dark,
-          child: ClipRRect(
-            borderRadius: lightPage
-                ? const BorderRadius.vertical(bottom: Radius.circular(Radii.xl))
-                : BorderRadius.zero,
-            child: ColoredBox(
-              color: Cinema.black,
-              child: Stack(
-                fit: StackFit.expand,
+    final width = MediaQuery.sizeOf(context).width;
+    final pad = pagePadding(width);
+    final tileWidth = width >= kWideLayout ? 248.0 : (width * 0.62).clamp(200.0, 260.0);
+    final visible = math.max(1, ((width - pad) / (tileWidth + Insets.md)).ceil());
+    return Padding(
+      padding: EdgeInsets.fromLTRB(pad, Insets.lg, 0, Insets.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SkeletonBox(width: 140, height: 18),
+          const SizedBox(height: Insets.md),
+          SizedBox(
+            height: tileWidth * 9 / 16 + 44,
+            child: OverflowBox(
+              alignment: Alignment.topLeft,
+              maxWidth: double.infinity,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 0,
-                    height: artHeight,
-                    child: Hero(
-                      tag: heroTag,
-                      child: VideoThumbnail(video: v, headers: headers, showOverlays: false),
-                    ),
-                  ),
-                  // Status-bar scrim, then a long fade into black.
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 0,
-                    height: artHeight + 1,
-                    child: const DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [Color(0x99000000), Color(0x00000000), Color(0x00000000), Cinema.black],
-                          stops: [0, 0.28, 0.5, 1],
+                  for (var i = 0; i < visible; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(right: Insets.md),
+                      child: SizedBox(
+                        width: tileWidth,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const AspectRatio(aspectRatio: 16 / 9, child: SkeletonBox(radius: Radii.thumb)),
+                            const SizedBox(height: Insets.sm + 2),
+                            SkeletonBox(width: tileWidth * 0.9, height: 12),
+                            const SizedBox(height: Insets.sm),
+                            SkeletonBox(width: tileWidth * 0.5, height: 12),
+                          ],
                         ),
                       ),
                     ),
-                  ),
-                  if (wide)
-                    const Positioned.fill(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.centerLeft,
-                            end: Alignment.centerRight,
-                            colors: [Color(0xE6000000), Color(0x00000000)],
-                            stops: [0.05, 0.7],
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (!lightPage)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      height: 28,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [pageBg.withValues(alpha: 0), pageBg],
-                          ),
-                        ),
-                      ),
-                    ),
-                  Positioned(
-                    left: pad,
-                    right: pad,
-                    bottom: Insets.xl + Insets.xs,
-                    child: Align(
-                      alignment: Alignment.bottomLeft,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 560),
-                        child: MediaQuery.withClampedTextScaling(
-                          maxScaleFactor: 1.4,
-                          child: _HeroText(video: v, meta: meta, onPlay: onPlay, s: s, wide: wide),
-                        ),
-                      ),
-                    ),
-                  ),
                 ],
               ),
             ),
           ),
-        );
-      },
-    );
-  }
-}
-
-class _HeroText extends StatelessWidget {
-  const _HeroText({required this.video, required this.meta, required this.onPlay, required this.s, required this.wide});
-
-  final VideoItem video;
-  final String meta;
-  final VoidCallback onPlay;
-  final AppStrings s;
-  final bool wide;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final resume = video.progressFraction > 0;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            const Icon(Icons.auto_awesome_rounded, size: 14, color: Cinema.gold),
-            const SizedBox(width: Insets.xs + Insets.xxs),
-            Text(s.tr('featured').toUpperCase(), style: Cinema.eyebrow(context, color: Cinema.gold)),
-          ],
-        ),
-        const SizedBox(height: Insets.sm),
-        Text(
-          video.title,
-          maxLines: wide ? 3 : 2,
-          overflow: TextOverflow.ellipsis,
-          style: (wide ? theme.textTheme.displaySmall : theme.textTheme.headlineMedium)?.copyWith(
-            color: NoemtTheme.onVideo,
-            shadows: const [Shadow(color: Color(0x80000000), blurRadius: 12)],
-          ),
-        ),
-        if (meta.isNotEmpty) ...[
-          const SizedBox(height: Insets.sm),
-          Text(
-            meta,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodyMedium?.copyWith(color: NoemtTheme.onVideoMuted),
-          ),
         ],
-        const SizedBox(height: Insets.lg),
-        Wrap(
-          spacing: Insets.md,
-          runSpacing: Insets.sm,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            FilledButton.icon(
-              onPressed: onPlay,
-              icon: const Icon(Icons.play_arrow_rounded, size: 26),
-              label: Text(resume ? s.tr('resume') : s.tr('play')),
-              style: FilledButton.styleFrom(
-                backgroundColor: Cinema.gold,
-                foregroundColor: Cinema.onGold,
-                padding: const EdgeInsets.fromLTRB(Insets.lg, 0, Insets.xl, 0),
-              ),
-            ),
-            if (video.duration.isNotEmpty)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: Insets.md, vertical: Insets.xs + Insets.xxs),
-                decoration: BoxDecoration(
-                  borderRadius: Radii.pillAll,
-                  border: Border.all(color: NoemtTheme.onVideo.withValues(alpha: 0.3)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.schedule_rounded, size: 15, color: NoemtTheme.onVideoMuted),
-                    const SizedBox(width: Insets.xs + Insets.xxs),
-                    Text(
-                      video.duration,
-                      style: const TextStyle(
-                        color: NoemtTheme.onVideo,
-                        fontWeight: FontWeight.w600,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ],
+      ),
     );
   }
 }
 
-/// Skeleton of the featured banner.
-class HeroSkeleton extends StatelessWidget {
-  const HeroSkeleton({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, box) {
-        final wide = box.maxWidth >= 600;
-        final pad = wide ? Insets.xl : Insets.lg;
-        return Padding(
-          padding: EdgeInsets.fromLTRB(pad, Insets.xs, pad, Insets.xl),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              AspectRatio(
-                aspectRatio: wide ? 21 / 9 : 16 / 10,
-                child: const SkeletonBox(radius: Radii.lg),
-              ),
-              const SizedBox(height: Insets.lg),
-              const SkeletonBox(width: 80, height: 10),
-              const SizedBox(height: Insets.md),
-              SkeletonBox(width: box.maxWidth * 0.7, height: 22, radius: Radii.sm),
-              const SizedBox(height: Insets.lg),
-              const SkeletonBox(width: 128, height: 48, radius: 24),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-/// "Continue watching" rail for Home. Loads on its own and hides itself when
-/// there is nothing to continue or the list cannot be loaded.
-class ContinueRail extends StatefulWidget {
-  const ContinueRail({super.key, required this.api, required this.onOpen, required this.onSeeAll});
+/// "Continue watching" at the top of Home: up to three started videos with
+/// the time left. Loads on its own and hides itself when there is nothing to
+/// continue or the list cannot be loaded.
+class ContinueSection extends StatefulWidget {
+  const ContinueSection({super.key, required this.api, required this.onOpen, required this.onSeeAll});
 
   final VideoApi api;
-  final Future<void> Function(VideoItem video, String heroTag) onOpen;
+  final OpenVideo onOpen;
   final VoidCallback onSeeAll;
 
   @override
-  State<ContinueRail> createState() => ContinueRailState();
+  State<ContinueSection> createState() => ContinueSectionState();
 }
 
-class ContinueRailState extends State<ContinueRail> {
+class ContinueSectionState extends State<ContinueSection> {
   List<VideoItem> _items = const [];
   int _generation = 0;
 
@@ -629,7 +347,7 @@ class ContinueRailState extends State<ContinueRail> {
         ],
       );
     } catch (_) {
-      // Optional shelf: stay as is; the Continue tab shows proper errors.
+      // Optional section: stay as is; the Continue tab shows proper errors.
     }
   }
 
@@ -637,54 +355,33 @@ class ContinueRailState extends State<ContinueRail> {
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final width = MediaQuery.sizeOf(context).width;
-    final wide = width >= 600;
-    final pad = wide ? Insets.xl : Insets.lg;
-    final cardWidth = wide ? 300.0 : (width * 0.68).clamp(220.0, 300.0);
-    final scaler = MediaQuery.textScalerOf(context);
-    final railHeight = cardWidth * 9 / 16 + Insets.sm + 2 + scaler.scale(14) * 1.3 + scaler.scale(12) * 1.35 + 4 + 4;
+    final pad = pagePadding(width);
+    final max = width >= kWideLayout ? 4 : 3;
+    final shown = _items.take(max).toList();
     return AnimatedSize(
       duration: Motion.medium,
       curve: Motion.standard,
       alignment: Alignment.topCenter,
-      child: _items.isEmpty
+      child: shown.isEmpty
           ? const SizedBox(width: double.infinity)
           : Padding(
-              padding: const EdgeInsets.only(bottom: Insets.xl),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(pad, 0, pad - Insets.sm, Insets.sm),
+              padding: EdgeInsets.fromLTRB(pad, Insets.xs, pad, Insets.md),
+              child: CustomScrollView(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                slivers: [
+                  SliverToBoxAdapter(
                     child: SectionHeader(
                       title: s.tr('section_continue'),
-                      actionLabel: s.tr('see_all'),
+                      actionLabel: _items.length > max ? s.tr('see_all') : null,
                       onAction: widget.onSeeAll,
                     ),
                   ),
-                  SizedBox(
-                    height: railHeight,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: EdgeInsets.symmetric(horizontal: pad),
-                      itemCount: _items.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: Insets.md),
-                      itemBuilder: (context, i) {
-                        final v = _items[i];
-                        final tag = 'thumb-rail-${v.id}';
-                        return EntranceFade(
-                          index: i,
-                          child: SizedBox(
-                            width: cardWidth,
-                            child: ContinueCard(
-                              video: v,
-                              headers: widget.api.authHeaders,
-                              heroTag: tag,
-                              onTap: () => widget.onOpen(v, tag),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
+                  VideoRowList(
+                    items: shown,
+                    headers: widget.api.authHeaders,
+                    heroScope: 'continue-home',
+                    onOpen: widget.onOpen,
                   ),
                 ],
               ),
@@ -693,120 +390,50 @@ class ContinueRailState extends State<ContinueRail> {
   }
 }
 
-/// Landscape card for the continue rail: artwork with a gold progress line
-/// and a play badge, then title and time left.
-class ContinueCard extends StatefulWidget {
-  const ContinueCard({
-    super.key,
-    required this.video,
-    required this.headers,
-    required this.heroTag,
-    required this.onTap,
-  });
+/// Round account button with the account initial. Opens the account sheet.
+class AccountButton extends StatelessWidget {
+  const AccountButton({super.key, required this.session, required this.onPressed});
 
-  final VideoItem video;
-  final Map<String, String> headers;
-  final Object heroTag;
-  final VoidCallback onTap;
+  final SessionInfo session;
+  final VoidCallback onPressed;
 
-  @override
-  State<ContinueCard> createState() => _ContinueCardState();
-}
-
-class _ContinueCardState extends State<ContinueCard> {
-  bool _pressed = false;
+  static String initialOf(SessionInfo session) {
+    final name = (session.displayName?.trim().isNotEmpty ?? false)
+        ? session.displayName!.trim()
+        : (session.email ?? '');
+    return name.isNotEmpty ? name.characters.first.toUpperCase() : '?';
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final s = AppStrings.of(context);
-    final v = widget.video;
-    final left = remainingLabel(v, s);
-    return AnimatedScale(
-      scale: _pressed ? 0.97 : 1,
-      duration: Motion.fast,
-      curve: Motion.standard,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          onTap: widget.onTap,
-          onHighlightChanged: (h) => setState(() => _pressed = h),
-          borderRadius: Radii.posterAll,
-          highlightColor: Colors.transparent,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              AspectRatio(
-                aspectRatio: 16 / 9,
-                child: ClipRRect(
-                  borderRadius: Radii.posterAll,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Hero(
-                        tag: widget.heroTag,
-                        child: VideoThumbnail(video: v, headers: widget.headers, showOverlays: false),
-                      ),
-                      const DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [Color(0x00000000), Color(0xB3000000)],
-                            stops: [0.45, 1],
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        left: Insets.sm + Insets.xxs,
-                        bottom: Insets.md,
-                        child: Container(
-                          width: 34,
-                          height: 34,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: Cinema.gold,
-                            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 10)],
-                          ),
-                          child: const Icon(Icons.play_arrow_rounded, color: Cinema.onGold, size: 24),
-                        ),
-                      ),
-                      if (v.duration.isNotEmpty)
-                        Positioned(
-                          right: Insets.sm - 2,
-                          bottom: Insets.md,
-                          child: DurationBadge(text: v.duration),
-                        ),
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        child: ArtProgressBar(value: v.progressFraction, height: 4),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: Insets.sm + 2),
-              Text(
-                v.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(fontSize: 14, height: 1.3),
-              ),
-              Text(
-                left ?? v.channel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontSize: 12,
-                  height: 1.35,
-                  color: left != null ? scheme.primary : scheme.onSurfaceVariant,
-                  fontWeight: left != null ? FontWeight.w600 : null,
-                ),
-              ),
-            ],
+    return IconButton(
+      tooltip: s.tr('nav_account'),
+      onPressed: onPressed,
+      icon: AccountAvatar(initial: initialOf(session)),
+    );
+  }
+}
+
+class AccountAvatar extends StatelessWidget {
+  const AccountAvatar({super.key, required this.initial, this.size = 32});
+
+  final String initial;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox.square(
+      dimension: size,
+      child: DecoratedBox(
+        decoration: BoxDecoration(shape: BoxShape.circle, color: scheme.surfaceContainerHighest),
+        child: Center(
+          child: MediaQuery.withNoTextScaling(
+            child: Text(
+              initial,
+              style: TextStyle(color: scheme.onSurface, fontWeight: FontWeight.w600, fontSize: size * 0.44, height: 1),
+            ),
           ),
         ),
       ),
@@ -842,7 +469,6 @@ class AccountSheet extends StatelessWidget {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.logout_rounded),
         title: Text(s.tr('sign_out_confirm_title')),
         content: Text(s.tr('sign_out_confirm_body')),
         actions: [
@@ -863,61 +489,48 @@ class AccountSheet extends StatelessWidget {
         ? session.displayName!.trim()
         : (session.email ?? s.tr('account_signed_in'));
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(Insets.lg, 0, Insets.lg, Insets.xl),
+      padding: const EdgeInsets.only(bottom: Insets.lg),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              AccountAvatar(initial: AccountButton.initialOf(session), size: 60),
-              const SizedBox(width: Insets.lg),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(s.tr('signed_in_as').toUpperCase(), style: Cinema.eyebrow(context)),
-                    const SizedBox(height: Insets.xs),
-                    Text(name, style: theme.textTheme.headlineSmall, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    if (session.email != null && session.email != name)
-                      Text(
-                        session.email!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: Insets.xl),
-          Material(
-            color: scheme.surfaceContainer,
-            shape: const RoundedRectangleBorder(borderRadius: Radii.lgAll),
-            clipBehavior: Clip.antiAlias,
-            child: Column(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(Insets.lg, 0, Insets.lg, Insets.lg),
+            child: Row(
               children: [
-                ListTile(
-                  leading: const Icon(Icons.notifications_active_outlined),
-                  title: Text(s.tr('test_notification')),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    VideoNotifications.instance.notifyEvent(s.tr('app_title'), s.tr('notifications_enabled'));
-                  },
-                ),
-                Divider(indent: Insets.lg, endIndent: Insets.lg, color: scheme.outlineVariant),
-                ListTile(
-                  leading: Icon(Icons.logout_rounded, color: scheme.error),
-                  title: Text(
-                    s.tr('sign_out'),
-                    style: TextStyle(color: scheme.error, fontWeight: FontWeight.w600),
+                AccountAvatar(initial: AccountButton.initialOf(session), size: 48),
+                const SizedBox(width: Insets.lg),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(name, style: theme.textTheme.titleMedium, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      if (session.email != null && session.email != name)
+                        Text(
+                          session.email!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                    ],
                   ),
-                  onTap: () => _confirmSignOut(context),
                 ),
               ],
             ),
+          ),
+          const Divider(),
+          ListTile(
+            leading: const Icon(Icons.notifications_none_rounded),
+            title: Text(s.tr('test_notification')),
+            onTap: () {
+              HapticFeedback.selectionClick();
+              VideoNotifications.instance.notifyEvent(s.tr('app_title'), s.tr('notifications_enabled'));
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.logout_rounded, color: scheme.error),
+            title: Text(s.tr('sign_out'), style: TextStyle(color: scheme.error)),
+            onTap: () => _confirmSignOut(context),
           ),
         ],
       ),
