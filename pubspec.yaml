@@ -1,7 +1,7 @@
 name: noemt_video
 description: Native Android and iOS phone/tablet client for noTV Video (YouTube).
 publish_to: "none"
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ^3.14.0
