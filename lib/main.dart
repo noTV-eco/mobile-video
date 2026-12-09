@@ -82,20 +82,14 @@ class _NoemtVideoAppState extends State<NoemtVideoApp> {
         theme: NoemtTheme.light(),
         darkTheme: NoemtTheme.dark(),
         themeMode: ThemeMode.system,
-        home: AnimatedSwitcher(
-          duration: Motion.slow,
-          switchInCurve: Motion.standard,
-          switchOutCurve: Curves.easeIn,
-          child: home,
-        ),
+        home: AnimatedSwitcher(duration: Motion.medium, child: home),
       ),
     );
   }
 }
 
 /// Shown while the stored session is checked; matches the native launch
-/// background so the hand-off from the OS splash is seamless. A gold logo
-/// in a soft spotlight with a thin progress line, like a projector warming up.
+/// background so the hand-off from the OS splash is seamless.
 class LaunchScreen extends StatelessWidget {
   const LaunchScreen({super.key});
 
@@ -105,31 +99,10 @@ class LaunchScreen extends StatelessWidget {
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: NoemtTheme.overlayStyleFor(theme.brightness),
       child: Scaffold(
-        body: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              radius: 0.7,
-              colors: [Cinema.gold.withValues(alpha: 0.14), Cinema.gold.withValues(alpha: 0)],
-            ),
-          ),
-          child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TweenAnimationBuilder<double>(
-                  tween: Tween(begin: 0.92, end: 1),
-                  duration: Motion.slow,
-                  curve: Motion.emphasized,
-                  builder: (context, t, child) => Transform.scale(scale: t, child: child),
-                  child: const AppLogo(size: 88),
-                ),
-                const SizedBox(height: Insets.xl),
-                SizedBox(
-                  width: 96,
-                  child: LinearProgressIndicator(minHeight: 3, borderRadius: BorderRadius.circular(Radii.xs)),
-                ),
-              ],
-            ),
+        body: Center(
+          child: Semantics(
+            label: AppStrings.of(context).tr('loading'),
+            child: const AppLogo(size: 64),
           ),
         ),
       ),
