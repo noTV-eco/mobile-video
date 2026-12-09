@@ -1652,8 +1652,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         ),
                         child: Text(
                           s.tr('live_badge'),
-                          style: const TextStyle(
-                            color: NoemtTheme.onVideo,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.onPrimary,
                             fontSize: 11,
                             fontWeight: FontWeight.w800,
                           ),
@@ -1992,7 +1992,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
       padding: const EdgeInsets.only(bottom: Insets.sm),
       child: Row(
         children: [
-          Flexible(child: Text(text, style: theme.textTheme.titleSmall)),
+          Container(
+            width: 3,
+            height: 16,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primary,
+              borderRadius: Radii.pillAll,
+            ),
+          ),
+          const SizedBox(width: Insets.sm),
+          Flexible(child: Text(text, style: theme.textTheme.titleMedium)),
           if (trailing != null) ...[const SizedBox(width: Insets.sm), trailing],
         ],
       ),
@@ -2028,9 +2037,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
       children: [
         Text(
           _effectiveTitle,
-          style: theme.textTheme.titleMedium?.copyWith(height: 1.3),
+          style: theme.textTheme.headlineSmall?.copyWith(height: 1.15),
         ),
-        const SizedBox(height: Insets.xs),
+        const SizedBox(height: Insets.sm),
         if (metaParts.isNotEmpty)
           Text(
             metaParts.join(' · '),
@@ -2038,71 +2047,74 @@ class _PlayerScreenState extends State<PlayerScreen> {
               color: scheme.onSurfaceVariant,
             ),
           ),
-        const SizedBox(height: Insets.md),
-        Wrap(
-          spacing: Insets.sm,
-          runSpacing: Insets.sm,
-          children: [
-            FilterChip(
-              showCheckmark: false,
-              avatar: Icon(
-                _rating == 'like'
-                    ? Icons.thumb_up_rounded
-                    : Icons.thumb_up_outlined,
-                size: 18,
+        const SizedBox(height: Insets.lg),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          clipBehavior: Clip.none,
+          child: Row(
+            spacing: Insets.sm,
+            children: [
+              FilterChip(
+                showCheckmark: false,
+                avatar: Icon(
+                  _rating == 'like'
+                      ? Icons.thumb_up_rounded
+                      : Icons.thumb_up_outlined,
+                  size: 18,
+                ),
+                label: Text(
+                  res?.likeCount != null && res!.likeCount! > 0
+                      ? '${s.tr('like')} · ${formatCompactCount(res.likeCount!, isDe: s.isDe)}'
+                      : s.tr('like'),
+                ),
+                selected: _rating == 'like',
+                onSelected: (_) {
+                  HapticFeedback.lightImpact();
+                  _setRating('like');
+                },
               ),
-              label: Text(
-                res?.likeCount != null && res!.likeCount! > 0
-                    ? '${s.tr('like')} · ${formatCompactCount(res.likeCount!, isDe: s.isDe)}'
-                    : s.tr('like'),
+              FilterChip(
+                showCheckmark: false,
+                avatar: Icon(
+                  _rating == 'dislike'
+                      ? Icons.thumb_down_rounded
+                      : Icons.thumb_down_outlined,
+                  size: 18,
+                ),
+                label: Text(s.tr('dislike')),
+                selected: _rating == 'dislike',
+                onSelected: (_) {
+                  HapticFeedback.lightImpact();
+                  _setRating('dislike');
+                },
               ),
-              selected: _rating == 'like',
-              onSelected: (_) {
-                HapticFeedback.lightImpact();
-                _setRating('like');
-              },
-            ),
-            FilterChip(
-              showCheckmark: false,
-              avatar: Icon(
-                _rating == 'dislike'
-                    ? Icons.thumb_down_rounded
-                    : Icons.thumb_down_outlined,
-                size: 18,
+              ActionChip(
+                avatar: const Icon(Icons.tv_rounded, size: 18),
+                label: Text(s.tr('continue_on_tv')),
+                onPressed: _openTvSheet,
               ),
-              label: Text(s.tr('dislike')),
-              selected: _rating == 'dislike',
-              onSelected: (_) {
-                HapticFeedback.lightImpact();
-                _setRating('dislike');
-              },
-            ),
-            ActionChip(
-              avatar: const Icon(Icons.tv_rounded, size: 18),
-              label: Text(s.tr('continue_on_tv')),
-              onPressed: _openTvSheet,
-            ),
-            FilterChip(
-              showCheckmark: false,
-              avatar: Icon(
-                _captionsEnabled
-                    ? Icons.closed_caption_rounded
-                    : Icons.closed_caption_off_outlined,
-                size: 18,
+              FilterChip(
+                showCheckmark: false,
+                avatar: Icon(
+                  _captionsEnabled
+                      ? Icons.closed_caption_rounded
+                      : Icons.closed_caption_off_outlined,
+                  size: 18,
+                ),
+                label: Text(s.tr('captions')),
+                selected: _captionsEnabled,
+                onSelected: (_) {
+                  HapticFeedback.selectionClick();
+                  _toggleCaptions();
+                },
               ),
-              label: Text(s.tr('captions')),
-              selected: _captionsEnabled,
-              onSelected: (_) {
-                HapticFeedback.selectionClick();
-                _toggleCaptions();
-              },
-            ),
-            if (_historySynced)
-              Chip(
-                avatar: const Icon(Icons.cloud_done_outlined, size: 16),
-                label: Text(s.tr('history_synced')),
-              ),
-          ],
+              if (_historySynced)
+                Chip(
+                  avatar: const Icon(Icons.cloud_done_outlined, size: 16),
+                  label: Text(s.tr('history_synced')),
+                ),
+            ],
+          ),
         ),
         if (_segments.isNotEmpty) ...[
           const SizedBox(height: Insets.xl),
@@ -2885,12 +2897,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
               ),
             )
           : Scaffold(
+              // Edge to edge: the blurred artwork glows behind the bar.
+              extendBodyBehindAppBar: true,
               appBar: AppBar(
-                title: Text(
-                  _effectiveTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                backgroundColor: Colors.transparent,
                 actions: [
                   IconButton(
                     tooltip: s.tr('continue_on_tv'),
@@ -2900,47 +2910,58 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   const SizedBox(width: Insets.xs),
                 ],
               ),
-              body: SafeArea(
-                top: false,
-                child: isWide
-                    ? Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            flex: 3,
-                            child: Column(
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    Insets.lg,
-                                    0,
-                                    Insets.lg,
-                                    0,
-                                  ),
-                                  child: ClipRRect(
-                                    borderRadius: Radii.lgAll,
-                                    child: _buildVideoStage(fullscreen: false),
-                                  ),
+              body: Stack(
+                children: [
+                  BlurredBackdrop(
+                    video: widget.video,
+                    headers: widget.api.authHeaders,
+                  ),
+                  SafeArea(
+                    child: isWide
+                        ? Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                flex: 3,
+                                child: Column(
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        Insets.lg,
+                                        0,
+                                        Insets.lg,
+                                        0,
+                                      ),
+                                      child: ClipRRect(
+                                        borderRadius: Radii.lgAll,
+                                        child: _buildVideoStage(
+                                          fullscreen: false,
+                                        ),
+                                      ),
+                                    ),
+                                    Expanded(child: _buildOverviewSection()),
+                                  ],
                                 ),
-                                Expanded(child: _buildOverviewSection()),
-                              ],
-                            ),
+                              ),
+                              const VerticalDivider(width: 1),
+                              Expanded(
+                                flex: 2,
+                                child: _buildTabbedPanel(
+                                  includeOverview: false,
+                                ),
+                              ),
+                            ],
+                          )
+                        : Column(
+                            children: [
+                              _buildVideoStage(fullscreen: false),
+                              Expanded(
+                                child: _buildTabbedPanel(includeOverview: true),
+                              ),
+                            ],
                           ),
-                          const VerticalDivider(width: 1),
-                          Expanded(
-                            flex: 2,
-                            child: _buildTabbedPanel(includeOverview: false),
-                          ),
-                        ],
-                      )
-                    : Column(
-                        children: [
-                          _buildVideoStage(fullscreen: false),
-                          Expanded(
-                            child: _buildTabbedPanel(includeOverview: true),
-                          ),
-                        ],
-                      ),
+                  ),
+                ],
               ),
             ),
     );
