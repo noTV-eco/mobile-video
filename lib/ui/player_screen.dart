@@ -1520,23 +1520,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        const IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  NoemtTheme.videoScrim,
-                  Colors.transparent,
-                  Colors.transparent,
-                  NoemtTheme.videoScrimStrong,
-                ],
-                stops: [0.0, 0.3, 0.55, 1.0],
-              ),
-            ),
-          ),
-        ),
+        // A flat dim behind the controls, for legibility only.
+        const IgnorePointer(child: ColoredBox(color: NoemtTheme.videoScrim)),
         SafeArea(
           top: fullscreen,
           bottom: fullscreen,
@@ -1992,15 +1977,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
       padding: const EdgeInsets.only(bottom: Insets.sm),
       child: Row(
         children: [
-          Container(
-            width: 3,
-            height: 16,
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primary,
-              borderRadius: Radii.pillAll,
-            ),
-          ),
-          const SizedBox(width: Insets.sm),
           Flexible(child: Text(text, style: theme.textTheme.titleMedium)),
           if (trailing != null) ...[const SizedBox(width: Insets.sm), trailing],
         ],
@@ -2897,7 +2873,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
               ),
             )
           : Scaffold(
-              // Edge to edge: the blurred artwork glows behind the bar.
               extendBodyBehindAppBar: true,
               appBar: AppBar(
                 backgroundColor: Colors.transparent,
@@ -2912,10 +2887,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
               ),
               body: Stack(
                 children: [
-                  BlurredBackdrop(
-                    video: widget.video,
-                    headers: widget.api.authHeaders,
-                  ),
                   SafeArea(
                     child: isWide
                         ? Row(

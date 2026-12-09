@@ -1,12 +1,9 @@
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/video_models.dart';
 import '../theme.dart';
-import 'common.dart';
 
 /// Seek bar for the video overlay: played / buffered range, chapter gaps,
 /// colored segment ranges, a time bubble while dragging, and slider semantics.
@@ -416,50 +413,6 @@ class SeekableRow extends StatelessWidget {
                 ),
               ],
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Edge-to-edge ambience for the watch page: the video's artwork, heavily
-/// blurred and dimmed, fading into the page background.
-class BlurredBackdrop extends StatelessWidget {
-  const BlurredBackdrop({super.key, required this.video, required this.headers, this.height = 420});
-
-  final VideoItem video;
-  final Map<String, String> headers;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    final bg = Theme.of(context).scaffoldBackgroundColor;
-    return IgnorePointer(
-      child: ExcludeSemantics(
-        child: SizedBox(
-          height: height,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Opacity(
-                opacity: 0.5,
-                child: ImageFiltered(
-                  imageFilter: ImageFilter.blur(sigmaX: 48, sigmaY: 48, tileMode: TileMode.decal),
-                  child: VideoThumbnail(video: video, headers: headers, showOverlays: false),
-                ),
-              ),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [bg.withValues(alpha: 0.1), bg.withValues(alpha: 0.55), bg],
-                    stops: const [0, 0.55, 1],
-                  ),
-                ),
-              ),
-            ],
           ),
         ),
       ),
