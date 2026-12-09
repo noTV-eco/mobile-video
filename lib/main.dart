@@ -94,7 +94,8 @@ class _NoemtVideoAppState extends State<NoemtVideoApp> {
 }
 
 /// Shown while the stored session is checked; matches the native launch
-/// background so the hand-off from the OS splash is seamless.
+/// background so the hand-off from the OS splash is seamless. A gold logo
+/// in a soft spotlight with a thin progress line, like a projector warming up.
 class LaunchScreen extends StatelessWidget {
   const LaunchScreen({super.key});
 
@@ -104,14 +105,31 @@ class LaunchScreen extends StatelessWidget {
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: NoemtTheme.overlayStyleFor(theme.brightness),
       child: Scaffold(
-        body: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const AppLogo(size: 96),
-              const SizedBox(height: Insets.xl),
-              SizedBox(width: 120, child: LinearProgressIndicator(borderRadius: BorderRadius.circular(Radii.xs))),
-            ],
+        body: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              radius: 0.7,
+              colors: [Cinema.gold.withValues(alpha: 0.14), Cinema.gold.withValues(alpha: 0)],
+            ),
+          ),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0.92, end: 1),
+                  duration: Motion.slow,
+                  curve: Motion.emphasized,
+                  builder: (context, t, child) => Transform.scale(scale: t, child: child),
+                  child: const AppLogo(size: 88),
+                ),
+                const SizedBox(height: Insets.xl),
+                SizedBox(
+                  width: 96,
+                  child: LinearProgressIndicator(minHeight: 3, borderRadius: BorderRadius.circular(Radii.xs)),
+                ),
+              ],
+            ),
           ),
         ),
       ),

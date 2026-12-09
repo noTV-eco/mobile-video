@@ -211,19 +211,9 @@ class _LoginScreenState extends State<LoginScreen> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Center(child: AppLogo(size: 88)),
-        const SizedBox(height: Insets.lg),
-        Text(widget.appTitle, textAlign: TextAlign.center, style: theme.textTheme.headlineSmall),
-        const SizedBox(height: Insets.xs),
-        Text(
-          s.tr('app_tagline'),
-          textAlign: TextAlign.center,
-          style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-        ),
-        const SizedBox(height: Insets.xxl),
         if (!_needs2fa) ...[
-          Text(s.tr('sign_in_subtitle'), style: theme.textTheme.titleSmall),
-          const SizedBox(height: Insets.md),
+          Text(s.tr('sign_in_subtitle'), style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
+          const SizedBox(height: Insets.lg),
         ],
         AnimatedSwitcher(
           duration: Motion.medium,
@@ -350,31 +340,170 @@ class _LoginScreenState extends State<LoginScreen> {
       ],
     );
 
+    final brand = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const _GlowingLogo(size: 52),
+            const SizedBox(width: Insets.md),
+            Flexible(
+              child: Text(
+                widget.appTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontFamily: Cinema.displayFamily,
+                  fontFamilyFallback: Cinema.displayFallback,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: Insets.xxl),
+        Text(s.tr('login_welcome').toUpperCase(), style: Cinema.eyebrow(context)),
+        const SizedBox(height: Insets.sm),
+        Text(s.tr('login_headline'), style: theme.textTheme.displaySmall),
+        const SizedBox(height: Insets.sm),
+        Text(s.tr('app_tagline'), style: theme.textTheme.bodyLarge?.copyWith(color: scheme.onSurfaceVariant)),
+      ],
+    );
+
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: NoemtTheme.overlayStyleFor(theme.brightness),
       child: Scaffold(
-        body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final wide = constraints.maxWidth >= 600;
-              return SingleChildScrollView(
-                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                padding: EdgeInsets.symmetric(horizontal: wide ? Insets.xl : Insets.lg, vertical: Insets.xl),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: constraints.maxHeight - Insets.xl * 2),
-                  child: Center(
+        body: Stack(
+          children: [
+            const Positioned.fill(child: _SpotlightBackdrop()),
+            SafeArea(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final twoPane = constraints.maxWidth >= 840;
+                  final wide = constraints.maxWidth >= 600;
+                  final Widget content;
+                  if (twoPane) {
+                    content = Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: Insets.xxl * 2),
+                            child: brand,
+                          ),
+                        ),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 440),
+                          child: _FormCard(child: form),
+                        ),
+                      ],
+                    );
+                  } else {
+                    content = ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 440),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          brand,
+                          const SizedBox(height: Insets.xxl),
+                          if (wide) _FormCard(child: form) else form,
+                        ],
+                      ),
+                    );
+                  }
+                  final hPad = wide ? Insets.xxl : Insets.lg + Insets.xs;
+                  return SingleChildScrollView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: EdgeInsets.symmetric(horizontal: hPad, vertical: Insets.xl),
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 420),
-                      child: wide
-                          ? Card(
-                              child: Padding(padding: const EdgeInsets.all(Insets.xxl), child: form),
-                            )
-                          : form,
+                      constraints: BoxConstraints(minHeight: constraints.maxHeight - Insets.xl * 2),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1040),
+                          child: TweenAnimationBuilder<double>(
+                            tween: Tween(begin: 0, end: 1),
+                            duration: Motion.slow,
+                            curve: Motion.emphasized,
+                            builder: (context, t, child) => Opacity(
+                              opacity: t,
+                              child: Transform.translate(offset: Offset(0, 16 * (1 - t)), child: child),
+                            ),
+                            child: content,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              );
-            },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Logo with a soft gold halo.
+class _GlowingLogo extends StatelessWidget {
+  const _GlowingLogo({required this.size});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(size * 0.28),
+        boxShadow: [BoxShadow(color: Cinema.gold.withValues(alpha: 0.35), blurRadius: size * 0.6)],
+      ),
+      child: AppLogo(size: size),
+    );
+  }
+}
+
+/// Raised panel for the form on tablets.
+class _FormCard extends StatelessWidget {
+  const _FormCard({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: const BorderRadius.all(Radius.circular(Radii.xl)),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Padding(padding: const EdgeInsets.all(Insets.xl + Insets.xs), child: child),
+    );
+  }
+}
+
+/// A projector-like spotlight: a warm glow falling from the top corner.
+class _SpotlightBackdrop extends StatelessWidget {
+  const _SpotlightBackdrop();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    return ExcludeSemantics(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            center: const Alignment(-0.9, -1.05),
+            radius: 1.25,
+            colors: [
+              Cinema.gold.withValues(alpha: isDark ? 0.22 : 0.26),
+              Cinema.gold.withValues(alpha: isDark ? 0.05 : 0.06),
+              Cinema.gold.withValues(alpha: 0),
+            ],
+            stops: const [0, 0.45, 1],
           ),
         ),
       ),
