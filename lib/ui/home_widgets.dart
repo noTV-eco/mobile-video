@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:noemt_m3e/noemt_m3e.dart';
 
 import '../api/video_api.dart';
 import '../auth/sso_client.dart';
@@ -519,6 +520,7 @@ class AccountSheet extends StatelessWidget {
             ),
           ),
           const Divider(),
+          const AppearanceTile(),
           ListTile(
             leading: const Icon(Icons.notifications_none_rounded),
             title: Text(s.tr('test_notification')),

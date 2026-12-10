@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:noemt_m3e/noemt_m3e.dart';
 
 import 'api/video_api.dart';
 import 'auth/sso_client.dart';
@@ -34,8 +35,28 @@ class _NoemtVideoAppState extends State<NoemtVideoApp> {
   @override
   void initState() {
     super.initState();
+    _theme.start();
     _check();
   }
+
+  late final AccountThemeController _theme = AccountThemeController(
+    headers: () => ssoCookieHeaders(_sso.cookie),
+    fallbackSeed: NoemtTheme.accentSeed,
+    onSignedOut: _check,
+  );
+
+  @override
+  void dispose() {
+    _theme.dispose();
+    super.dispose();
+  }
+
+  void _setSession(SessionInfo? s) {
+    setState(() => _session = s);
+    _syncTheme();
+  }
+
+  void _syncTheme() => _session == null ? _theme.disconnect() : _theme.connect();
 
   Future<void> _check() async {
     try {
@@ -45,6 +66,7 @@ class _NoemtVideoAppState extends State<NoemtVideoApp> {
           _session = s.authenticated ? s : null;
           _checking = false;
         });
+        _syncTheme();
       }
     } catch (_) {
       if (mounted) setState(() => _checking = false);
@@ -63,7 +85,7 @@ class _NoemtVideoAppState extends State<NoemtVideoApp> {
         key: const ValueKey('login'),
         sso: _sso,
         appTitle: strings.tr('app_title'),
-        onSignedIn: (s) => setState(() => _session = s),
+        onSignedIn: _setSession,
       );
     } else {
       home = VideoHomeShell(
@@ -71,18 +93,25 @@ class _NoemtVideoAppState extends State<NoemtVideoApp> {
         api: _api,
         sso: _sso,
         session: _session!,
-        onSignedOut: () => setState(() => _session = null),
+        onSignedOut: () => _setSession(null),
       );
     }
     return AppStringsScope(
       strings: strings,
-      child: MaterialApp(
-        title: strings.tr('app_title'),
-        debugShowCheckedModeBanner: false,
-        theme: NoemtTheme.light(),
-        darkTheme: NoemtTheme.dark(),
-        themeMode: ThemeMode.system,
-        home: AnimatedSwitcher(duration: Motion.medium, child: home),
+      child: AccountThemeBuilder(
+        controller: _theme,
+        builder: (context, _, _, mode) => MaterialApp(
+          title: strings.tr('app_title'),
+          debugShowCheckedModeBanner: false,
+          locale: Locale(strings.lang),
+          supportedLocales: const [Locale('en'), Locale('de')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          theme: NoemtTheme.light(_theme.effective),
+          darkTheme: NoemtTheme.dark(_theme.effective),
+          themeMode: mode,
+          builder: M3eScale.wrap,
+          home: AnimatedSwitcher(duration: Motion.medium, child: home),
+        ),
       ),
     );
   }
