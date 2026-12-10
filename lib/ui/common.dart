@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
+import 'package:noemt_m3e/noemt_m3e.dart';
 
 import '../api/video_api.dart';
 import '../l10n/app_strings.dart';
@@ -123,7 +124,14 @@ class StateMessage extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 40, color: isError ? scheme.error : scheme.onSurfaceVariant),
+              ExcludeSemantics(
+                child: M3eShapeAvatar(
+                  spec: isError ? M3eShapeSpec.sunny : M3eShapeSpec.cookie9,
+                  size: 88,
+                  background: isError ? scheme.errorContainer : scheme.secondaryContainer,
+                  child: Icon(icon, size: 36, color: isError ? scheme.onErrorContainer : scheme.onSecondaryContainer),
+                ),
+              ),
               const SizedBox(height: Insets.lg),
               Semantics(
                 header: true,
