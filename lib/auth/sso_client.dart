@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/video_models.dart';
 
@@ -45,6 +46,7 @@ class SessionInfo {
     this.displayName,
     this.language,
     this.userKey,
+    this.offline = false,
   });
 
   final bool authenticated;
@@ -52,6 +54,9 @@ class SessionInfo {
   final String? displayName;
   final String? language;
   final String? userKey;
+
+  /// Signed in, but the server could not be reached: the last known session (offline downloads keep working).
+  final bool offline;
 }
 
 sealed class LoginResult {
@@ -169,20 +174,59 @@ class SsoClient {
     if (_cookie == null || _cookie!.isEmpty) {
       return const SessionInfo(authenticated: false);
     }
-    final r = await _http
-        .get(Uri.parse('$kMediaOrigin/app/api/session'), headers: authHeaders())
-        .timeout(const Duration(seconds: 20));
+    final http.Response r;
+    try {
+      r = await _http
+          .get(Uri.parse('$kMediaOrigin/app/api/session'), headers: authHeaders())
+          .timeout(const Duration(seconds: 20));
+    } catch (_) {
+      return _offlineSession();
+    }
+    if (r.statusCode >= 500) return _offlineSession();
     if (r.statusCode != 200) {
       return const SessionInfo(authenticated: false);
     }
     final d = jsonDecode(r.body) as Map<String, dynamic>;
     final rawLang = d['language']?.toString().toLowerCase();
     final lang = (rawLang == 'en' || rawLang == 'de') ? rawLang : null;
-    return SessionInfo(
+    final session = SessionInfo(
       authenticated: d['authenticated'] == true,
       email: d['email']?.toString(),
       displayName: d['displayName']?.toString(),
       language: lang,
+      userKey: d['userKey']?.toString(),
+    );
+    if (session.authenticated) await _rememberSession(session);
+    return session;
+  }
+
+  static const _lastSessionKey = 'noemt_last_session';
+
+  /// Remembers who was signed in, for starting offline.
+  Future<void> _rememberSession(SessionInfo s) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _lastSessionKey,
+        jsonEncode({'email': s.email, 'displayName': s.displayName, 'language': s.language, 'userKey': s.userKey}),
+      );
+    } catch (_) {}
+  }
+
+  /// The server is unreachable but a cookie is stored: stay signed in with the last known session
+  /// (like the iOS app). A real sign-out (401/403) still ends the session.
+  Future<SessionInfo> _offlineSession() async {
+    Map<String, dynamic> d = const {};
+    try {
+      final raw = (await SharedPreferences.getInstance()).getString(_lastSessionKey);
+      if (raw != null) d = jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {}
+    return SessionInfo(
+      authenticated: true,
+      offline: true,
+      email: d['email']?.toString(),
+      displayName: d['displayName']?.toString(),
+      language: d['language']?.toString(),
       userKey: d['userKey']?.toString(),
     );
   }
