@@ -42,8 +42,26 @@ class _NoemtVideoAppState extends State<NoemtVideoApp> {
   late final AccountThemeController _theme = AccountThemeController(
     headers: () => ssoCookieHeaders(_sso.cookie),
     fallbackSeed: NoemtTheme.accentSeed,
+    onLanguage: _onAccountLanguage,
     onSignedOut: _check,
   );
+
+  /// The account language changed on another device: follow it without a restart.
+  void _onAccountLanguage(String language) {
+    final s = _session;
+    if (s == null || s.language == language || !mounted) return;
+    if (language != 'de' && language != 'en') return;
+    setState(
+      () => _session = SessionInfo(
+        authenticated: s.authenticated,
+        email: s.email,
+        displayName: s.displayName,
+        language: language,
+        userKey: s.userKey,
+        offline: s.offline,
+      ),
+    );
+  }
 
   @override
   void dispose() {
