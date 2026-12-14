@@ -50,7 +50,7 @@ class _NoemtVideoAppState extends State<NoemtVideoApp> {
   void _onAccountLanguage(String language) {
     final s = _session;
     if (s == null || s.language == language || !mounted) return;
-    if (language != 'de' && language != 'en') return;
+    if (language != 'ru' && language != 'de' && language != 'en') return;
     setState(
       () => _session = SessionInfo(
         authenticated: s.authenticated,
@@ -122,7 +122,7 @@ class _NoemtVideoAppState extends State<NoemtVideoApp> {
           title: strings.tr('app_title'),
           debugShowCheckedModeBanner: false,
           locale: Locale(strings.lang),
-          supportedLocales: const [Locale('en'), Locale('de')],
+          supportedLocales: const [Locale('en'), Locale('de'), Locale('ru')],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
           theme: NoemtTheme.light(_theme.effective),
           darkTheme: NoemtTheme.dark(_theme.effective),

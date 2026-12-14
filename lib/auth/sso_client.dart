@@ -188,7 +188,7 @@ class SsoClient {
     }
     final d = jsonDecode(r.body) as Map<String, dynamic>;
     final rawLang = d['language']?.toString().toLowerCase();
-    final lang = (rawLang == 'en' || rawLang == 'de') ? rawLang : null;
+    final lang = (rawLang == 'ru' || rawLang == 'en' || rawLang == 'de') ? rawLang : null;
     final session = SessionInfo(
       authenticated: d['authenticated'] == true,
       email: d['email']?.toString(),
