@@ -24,6 +24,10 @@ const _paused = ContinuitySnapshot(
   positionSec: 32,
   paused: true,
 );
+const _pause = SseEvent(
+  event: 'PAUSE_HANDOFF',
+  data: '{"handoffId":"away","mediaType":"video"}',
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -37,6 +41,8 @@ void main() {
   late Map<String, dynamic>? video;
   late bool failSessions;
   late Completer<http.Response>? delayed;
+  late Completer<http.Response>? delayedSessions;
+  late Completer<void> checkingSessions;
   late int displaced;
 
   setUp(() async {
@@ -50,14 +56,21 @@ void main() {
     failSessions = false;
     video = null;
     delayed = null;
+    delayedSessions = null;
+    checkingSessions = Completer<void>();
     displaced = 0;
     final client = MockClient((req) async {
       final path = req.url.pathSegments.last;
       if (path == 'sessions') {
+        if (delayedSessions != null) {
+          checkingSessions.complete();
+          return delayedSessions!.future;
+        }
         if (failSessions) return http.Response('', 503);
         return http.Response(
           jsonEncode({
             'serverTime': 240,
+            'output': {'deviceId': 'desktop'},
             'playback': {
               'video': video,
               'music': {'mediaType': 'music', 'sourceDeviceId': 'desktop'},
@@ -143,27 +156,25 @@ void main() {
           'snapshot': _paused.toJson(),
         }),
       );
-      service.handleEvent(event);
-      service.handleEvent(event);
+      await service.handleEvent(event);
+      await service.handleEvent(event);
       expect(incoming, ['transfer']);
       expect(posts, isEmpty);
       expect(await service.begin(_paused, handoffId: incoming.single), isTrue);
       await service.report(_paused);
       expect(paths, ['ack', 'heartbeat']);
       expect(posts.last.containsKey('intent'), isFalse);
-      service.handleEvent(
+      await service.handleEvent(
         const SseEvent(
           event: 'PAUSE_HANDOFF',
           data: '{"handoffId":"other","mediaType":"music"}',
         ),
       );
       expect(displaced, 0);
-      service.handleEvent(
-        const SseEvent(
-          event: 'PAUSE_HANDOFF',
-          data: '{"handoffId":"transfer","mediaType":"video"}',
-        ),
-      );
+      video = {..._paused.toJson(), 'sourceDeviceId': 'tv-room'};
+      await service.handleEvent(_pause);
+      expect(displaced, 1);
+      expect(service.ownsPlayback, isFalse);
       service.movedAway();
       await service.report(_paused);
       await service.release();
@@ -171,6 +182,48 @@ void main() {
       expect(paths, ['ack', 'heartbeat']);
     },
   );
+
+  test('a delayed pause cannot undo a pending or completed return', () async {
+    final returning = service.begin(_paused, handoffId: 'return');
+    await service.handleEvent(
+      const SseEvent(
+        event: 'PAUSE_HANDOFF',
+        data: '{"handoffId":"earlier","mediaType":"video"}',
+      ),
+    );
+    expect(await returning, isTrue);
+    final revision = service.revision;
+    video = _paused.toJson();
+    await service.handleEvent(_pause);
+    expect(service.revision, revision);
+    expect(service.ownsPlayback, isTrue);
+    expect(displaced, 0);
+    await service.report(_paused);
+    expect(paths, ['ack', 'heartbeat']);
+  });
+
+  test('a return supersedes an in-flight pause check', () async {
+    expect(await service.begin(_video), isTrue);
+    delayedSessions = Completer<http.Response>();
+    final checking = service.handleEvent(_pause);
+    await checkingSessions.future.timeout(const Duration(seconds: 2));
+    service.movedAway();
+    expect(await service.begin(_video, handoffId: 'return'), isTrue);
+    delayedSessions!.complete(
+      http.Response(
+        jsonEncode({
+          'playback': {
+            'video': {..._video.toJson(), 'sourceDeviceId': 'tv-room'},
+          },
+        }),
+        200,
+      ),
+    );
+    await checking;
+    expect(service.ownsPlayback, isTrue);
+    expect(displaced, 1);
+    expect(paths, ['heartbeat', 'ack']);
+  });
 
   test('expired ACK or denied start leaves the source alone', () async {
     ack = false;
@@ -186,9 +239,14 @@ void main() {
   });
 
   test(
-    'another source reconciles a lost pause without re-publishing on close',
+    'a poll recovers a failed pause check without re-publishing on close',
     () async {
       await service.begin(_video);
+      failSessions = true;
+      await service.handleEvent(_pause);
+      expect(service.ownsPlayback, isTrue);
+      expect(displaced, 0);
+      failSessions = false;
       video = {..._paused.toJson(), 'sourceDeviceId': 'tv-room'};
       await service.refresh();
       expect(displaced, 1);

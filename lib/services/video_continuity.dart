@@ -83,7 +83,7 @@ class VideoContinuity {
     unawaited(refresh());
   }
 
-  void handleEvent(SseEvent event) {
+  Future<void> handleEvent(SseEvent event) async {
     if (_disposed) return;
     try {
       final data = jsonDecode(event.data);
@@ -105,6 +105,17 @@ class VideoContinuity {
       } else if (event.event == 'PAUSE_HANDOFF' &&
           data['mediaType'] == 'video' &&
           _once('pause:$id')) {
+        if (!_owner || _starting) return;
+        // A return transfer may already have put the video back here. The
+        // account's music output and old device snapshots are unrelated.
+        final revision = _revision;
+        final current = await api.continuitySessions(deviceId: deviceId);
+        if (_disposed ||
+            revision != _revision ||
+            (current.video?.sourceDeviceId ?? '').isEmpty ||
+            current.video?.sourceDeviceId == deviceId) {
+          return;
+        }
         _displace();
       }
     } catch (_) {}
