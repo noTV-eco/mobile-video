@@ -10,6 +10,7 @@ import '../api/video_api.dart';
 import '../l10n/app_strings.dart';
 import '../models/video_models.dart';
 import '../services/video_notifications.dart';
+import '../services/video_continuity.dart';
 import '../theme.dart';
 import 'common.dart';
 import 'player_widgets.dart';
@@ -19,6 +20,9 @@ class PlayerScreen extends StatefulWidget {
     super.key,
     required this.api,
     required this.video,
+    this.continuity,
+    this.incoming,
+    this.handoffId,
     this.userKey = '',
     this.deviceId = '',
     this.deviceName = 'Phone',
@@ -32,6 +36,9 @@ class PlayerScreen extends StatefulWidget {
 
   final VideoApi api;
   final VideoItem video;
+  final VideoContinuity? continuity;
+  final ContinuitySnapshot? incoming;
+  final String? handoffId;
   final String userKey;
   final String deviceId;
   final String deviceName;
@@ -116,13 +123,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
   DateTime _lastAudioSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
   final Set<int> _skippedSegmentStarts = {};
   int _loadGeneration = 0;
+  bool _sendingToTv = false;
+  bool _finished = false;
+  bool get _ownsPlayback => widget.continuity?.ownsPlayback ?? true;
 
   @override
   void initState() {
     super.initState();
     _positionSec = widget.video.positionSec;
     _durationSec = widget.video.durationSec;
-    _init();
+    widget.continuity?.onDisplaced = _displaced;
+    widget.continuity?.onReturn = _receiveBack;
+    _init(autoPlay: widget.incoming?.paused != true);
   }
 
   List<VideoChapter> get _effectiveChapters {
@@ -183,6 +195,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final gen = ++_loadGeneration;
     final targetHeight = height ?? _selectedHeight;
     final isInitial = _resolved == null;
+    final incoming = isInitial && !refresh ? widget.incoming : null;
+    final service = widget.continuity;
     final automatic = targetHeight == 0;
     bool current() => mounted && gen == _loadGeneration;
     _wantsPlayback = autoPlay;
@@ -244,9 +258,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
             if (!current()) return;
 
             // During a quality change the outgoing controller keeps advancing.
+            final incomingPosition = incoming?.livePositionSec(service?.serverNow ?? 0);
             final seekTarget = isInitial || directFallback != null
-                ? (resumeSec ?? _positionSec)
+                ? (incomingPosition ?? resumeSec ?? _positionSec)
                 : (_controller?.value.position.inMilliseconds ?? (_positionSec * 1000).round()) / 1000;
+            if (isInitial && !resolved.isLive) _positionSec = seekTarget;
             if (!resolved.isLive && seekTarget > 0) {
               final position = Duration(milliseconds: (seekTarget * 1000).round());
               await video.seekTo(position);
@@ -273,6 +289,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
       final oldAudio = _audioController;
       final nextCtrl = prepared;
       final nextAudio = sound;
+      if ((isInitial || refresh) && nextCtrl != null && service != null) {
+        final accepted = await service.begin(
+          _currentSnapshot(pausedOverride: !_wantsPlayback),
+          handoffId: incoming == null ? null : widget.handoffId,
+        );
+        if (!mounted || !current()) return;
+        if (!accepted) throw Exception(AppStrings.of(context).tr('playback_failed'));
+      }
       if (oldCtrl != null && oldCtrl.value.isInitialized && !oldCtrl.value.hasError) {
         interrupted = oldCtrl.value.isPlaying;
         await oldCtrl.pause();
@@ -281,7 +305,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         await oldAudio.pause();
       }
       if (!current()) return;
-      if (_wantsPlayback) {
+      if (_wantsPlayback && _ownsPlayback) {
         await nextCtrl?.play();
         if (!current()) return;
         if (_wantsPlayback) await nextAudio?.play();
@@ -330,18 +354,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
     } catch (e) {
       if (!mounted || !current()) return;
       final failedSwitch = !isInitial && !refresh && directFallback == null;
+      if (isInitial && service?.ownsPlayback == true) {
+        unawaited(service?.release(stopped: false));
+      }
       if (failedSwitch && interrupted && _wantsPlayback) {
         await prepared?.dispose();
         await sound?.dispose();
         prepared = null;
         sound = null;
         if (!mounted || !current()) return;
-        if (_wantsPlayback) await _play();
+        if (_wantsPlayback) await _play(deliberate: false);
         if (!mounted || !current()) return;
       }
       setState(() {
         if (!failedSwitch) {
-          _error = friendlyError(e, AppStrings.of(context));
+          _error = incoming != null && e is ApiException
+              ? AppStrings.of(context).tr('playback_failed')
+              : friendlyError(e, AppStrings.of(context));
         } else {
           showAppSnack(context, friendlyError(e, AppStrings.of(context)));
         }
@@ -362,7 +391,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     handler.onPauseRequested = () => unawaited(_pause());
     handler.onSeekRequested = (pos) => unawaited(_seekTo(pos));
     handler.onSkipDeltaRequested = (delta) => unawaited(_seekBy(delta));
-    handler.onStopRequested = () => unawaited(_pause());
+    handler.onStopRequested = () => unawaited(_stop());
     handler.updateNowPlaying(
       widget.video.copyWith(title: _effectiveTitle, channel: _effectiveChannel),
       duration: ctrl.value.duration,
@@ -371,10 +400,74 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
-  Future<void> _play() async {
-    _wantsPlayback = true;
+  /// A TV can send the video back while its original watch page is still
+  /// open. Reuse its paused controllers, and never seek an active source.
+  void _receiveBack(ContinuitySnapshot snapshot, String handoffId) async {
+    final service = widget.continuity;
+    final controller = _controller;
+    if (!mounted || service == null || service.ownsPlayback || service.starting ||
+        controller == null || snapshot.itemId != widget.video.id ||
+        _qualityBusy || _loading || _error != null) {
+      return;
+    }
+    try {
+      if (_resolved?.isLive != true) {
+        final seconds = snapshot.livePositionSec(service.serverNow);
+        await _seekTo(Duration(milliseconds: (seconds * 1000).round()));
+      }
+      if (!mounted || _controller != controller || service.ownsPlayback) return;
+      if (!await service.begin(snapshot, handoffId: handoffId)) return;
+      if (!mounted || _controller != controller) return;
+      _finished = false;
+      if (snapshot.paused) {
+        await _sendContinuityHeartbeat(force: true);
+      } else {
+        await _play(deliberate: false);
+      }
+    } catch (_) {
+      if (mounted) showAppSnack(context, AppStrings.of(context).tr('playback_failed'));
+    }
+  }
+
+  void _displaced() {
+    if (!mounted) return;
+    _wantsPlayback = false;
+    unawaited(_pause());
+  }
+
+  Future<void> _stop() async {
+    unawaited(widget.continuity?.release());
+    await _pause();
+  }
+
+  Future<void> _play({bool deliberate = true}) async {
     final c = _controller;
-    if (c == null || !c.value.isInitialized) return;
+    final service = widget.continuity;
+    if (c == null || !c.value.isInitialized || service?.starting == true) return;
+    if (_isPlaying && _wantsPlayback && deliberate) return;
+    _wantsPlayback = true;
+    if (deliberate && service != null) {
+      try {
+        final remote = service.remote.value;
+        if (remote != null && remote.itemId == widget.video.id) {
+          final pos = remote.livePositionSec(service.serverNow);
+          await c.seekTo(Duration(milliseconds: (pos * 1000).round()));
+          if (!mounted || !_wantsPlayback || _controller != c) return;
+          _positionSec = pos;
+        } else if (_finished) {
+          _positionSec = 0;
+        }
+        final accepted = await service.begin(_currentSnapshot(pausedOverride: false));
+        if (!mounted || !_wantsPlayback || _controller != c) return;
+        if (!accepted) throw const ApiException(409, 'Playback changed');
+      } catch (_) {
+        _wantsPlayback = false;
+        if (mounted) showAppSnack(context, AppStrings.of(context).tr('playback_failed'));
+        return;
+      }
+    }
+    if (!_ownsPlayback) return;
+    _finished = false;
     _heldForAudio = false;
     _heldForVideo = false;
     await c.play();
@@ -398,9 +491,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (c == null || !c.value.isInitialized) return;
     _heldForAudio = false;
     _heldForVideo = false;
-    await c.pause();
-    if (!mounted || _wantsPlayback || _controller != c) return;
-    await _audioController?.pause();
+    final audio = _audioController;
+    await Future.wait([c.pause(), if (audio != null) audio.pause()]);
     if (!mounted || _wantsPlayback || _controller != c) return;
     setState(() => _isPlaying = false);
     _setWakelock(false);
@@ -411,7 +503,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _togglePlayPause() async {
-    if (_isPlaying) {
+    if (_isPlaying || (_wantsPlayback && _isBuffering)) {
       await _pause();
     } else {
       await _play();
@@ -659,6 +751,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
       return;
     }
     if (!val.isInitialized) return;
+    if (!_wantsPlayback && (val.isPlaying || a?.value.isPlaying == true)) {
+      await _pause();
+      return;
+    }
+    if (val.isCompleted && !_finished && _ownsPlayback && _resolved?.isLive != true) {
+      _finished = true;
+      _positionSec = val.position.inMilliseconds / 1000.0;
+      unawaited(_flushProgress(state: 'paused', isFinal: true));
+      await _stop();
+      return;
+    }
 
     final posSec = val.position.inMilliseconds / 1000.0;
     final durSec = val.duration > Duration.zero
@@ -764,16 +867,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
         now.difference(_lastProgressSentAt).inSeconds >= 10) {
       await _flushProgress(state: 'playing');
     }
-    if (playing && now.difference(_lastHeartbeatAt).inSeconds >= 10) {
-      unawaited(_sendContinuityHeartbeat());
-    }
+    if (mounted && _ownsPlayback) unawaited(_sendContinuityHeartbeat());
   }
 
   Future<void> _flushProgress({
     required String state,
     bool isFinal = false,
   }) async {
-    if (_resolved?.isLive == true) return;
+    if (!_ownsPlayback || _resolved?.isLive == true) return;
     final posSec = _positionSec;
     final durSec = _durationSec;
     if (posSec < 2.0 && !isFinal) return;
@@ -799,29 +900,21 @@ class _PlayerScreenState extends State<PlayerScreen> {
       artworkUrl: widget.video.bestThumbnail,
       positionSec: _positionSec,
       durationSec: _durationSec,
-      paused: pausedOverride ?? !_isPlaying,
+      paused: pausedOverride ??
+          (!_wantsPlayback || (!_isPlaying && !_isBuffering && !_heldForAudio && !_heldForVideo)),
       userKey: widget.userKey,
       sourceDeviceId: widget.deviceId,
       sourceDeviceName: widget.deviceName,
     );
   }
 
-  Future<void> _sendContinuityHeartbeat({
-    bool force = false,
-    bool clear = false,
-  }) async {
-    if (widget.deviceId.length < 6) return;
+  Future<void> _sendContinuityHeartbeat({bool force = false}) async {
+    final service = widget.continuity;
+    if (service == null || !service.ownsPlayback || !mounted) return;
     final now = DateTime.now();
-    if (!force && now.difference(_lastHeartbeatAt).inSeconds < 8) return;
+    if (!force && now.difference(_lastHeartbeatAt).inSeconds < 5) return;
     _lastHeartbeatAt = now;
-    try {
-      await widget.api.continuityHeartbeat(
-        deviceId: widget.deviceId,
-        deviceName: widget.deviceName,
-        kind: widget.deviceKind,
-        snapshot: clear ? null : _currentSnapshot(),
-      );
-    } catch (_) {}
+    await service.report(_currentSnapshot());
   }
 
   Future<void> _toggleCaptions() async {
@@ -927,18 +1020,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
       final results = await Future.wait([
         widget.api
             .continuitySessions(deviceId: widget.deviceId)
-            .catchError(
-              (_) => (sessions: <ContinuitySession>[], serverTime: 0.0),
-            ),
+            .then((result) => result.sessions),
         widget.api.tvDevices().catchError((_) => <TvTarget>[]),
       ]);
       if (!mounted) return;
-      final contSessions =
-          (results[0]
-                  as ({List<ContinuitySession> sessions, double serverTime}))
-              .sessions
-              .where((sess) => sess.isTv && !sess.isSelf)
-              .toList();
+      final contSessions = (results[0] as List<ContinuitySession>)
+          .where((sess) => sess.isTv && !sess.isSelf)
+          .toList();
       final legacyTvs = results[1] as List<TvTarget>;
 
       // Merge TVs by deviceId, preferring Continuity sessions (which support exact-position handoff + queue).
@@ -1022,7 +1110,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  onTap: () {
+                  onTap: !tv.online ? null : () {
                     HapticFeedback.lightImpact();
                     Navigator.pop(ctx);
                     unawaited(
@@ -1073,48 +1161,45 @@ class _PlayerScreenState extends State<PlayerScreen> {
     String tvName, {
     required bool preferContinuity,
   }) async {
+    if (_sendingToTv) return;
+    _sendingToTv = true;
     final s = AppStrings.of(context);
     try {
       if (preferContinuity) {
-        try {
-          await widget.api.continuityHandoff(
-            targetDeviceId: tvId,
-            snapshot: _currentSnapshot(pausedOverride: false),
-          );
-          await _pause();
-          await VideoNotifications.instance.notifyEvent(
-            s.tr('sent_to_tv', {'device': tvName}),
-            _effectiveTitle,
-          );
-          if (mounted) {
-            showAppSnack(context, s.tr('sent_to_tv', {'device': tvName}));
-          }
-          return;
-        } on ApiException catch (e) {
-          // If continuity target didn't ack (e.g. TV launcher is open, not TV video app), fall back to launcher video open.
-          if (e.statusCode != 404 &&
-              e.statusCode != 504 &&
-              e.statusCode != 409) {
-            rethrow;
-          }
+        final revision = widget.continuity?.revision;
+        final latest = await widget.api.continuitySessions(deviceId: widget.deviceId);
+        if (!mounted) return;
+        final source = latest.video;
+        if (!_ownsPlayback && (source == null || source.itemId != widget.video.id)) {
+          throw Exception(s.tr('playback_failed'));
         }
+        final snapshot = source != null && source.sourceDeviceId != widget.deviceId
+            ? source.at(latest.serverTime)
+            : _currentSnapshot();
+        if (snapshot.itemId != widget.video.id) throw Exception(s.tr('playback_failed'));
+        await widget.api.continuityHandoff(targetDeviceId: tvId, snapshot: snapshot);
+        if (!mounted) return;
+        // A timeout/conflict must never open the video twice or pause a source.
+        if (snapshot.sourceDeviceId == widget.deviceId &&
+            revision == widget.continuity?.revision) {
+          widget.continuity?.movedAway();
+        }
+      } else {
+        // Legacy launchers cannot ACK. Wait for the TV to claim playback.
+        await widget.api.sendVideoToTv(tvId, widget.video.id);
       }
-      await widget.api.sendVideoToTv(tvId, widget.video.id);
-      await _pause();
-      await VideoNotifications.instance.notifyEvent(
-        s.tr('sent_to_tv_fallback', {'device': tvName}),
-        _effectiveTitle,
-      );
-      if (mounted) {
-        showAppSnack(context, s.tr('sent_to_tv_fallback', {'device': tvName}));
-      }
+      final message = s.tr(preferContinuity ? 'sent_to_tv' : 'sent_to_tv_fallback', {'device': tvName});
+      await VideoNotifications.instance.notifyEvent(message, _effectiveTitle);
+      if (mounted) showAppSnack(context, message);
     } catch (e) {
       if (mounted) {
-        showAppSnack(
-          context,
-          s.tr('send_to_tv_failed', {'error': friendlyError(e, s)}),
-        );
+        final message = e is ApiException && (e.statusCode == 404 || e.statusCode == 409)
+            ? s.tr('playback_failed')
+            : friendlyError(e, s);
+        showAppSnack(context, s.tr('send_to_tv_failed', {'error': message}));
       }
+    } finally {
+      _sendingToTv = false;
     }
   }
 
@@ -1328,7 +1413,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       await _init(
         height: chosen,
         resumeSec: _positionSec,
-        autoPlay: _isPlaying,
+        autoPlay: _wantsPlayback,
       );
     } else {
       _scheduleHideControls();
@@ -1376,7 +1461,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
       unawaited(WakelockPlus.disable().catchError((Object _) {}));
     }
     unawaited(_flushProgress(state: 'paused'));
-    unawaited(_sendContinuityHeartbeat(force: true, clear: true));
+    widget.continuity?.onDisplaced = null;
+    widget.continuity?.onReturn = null;
+    unawaited(widget.continuity?.release());
     VideoNotifications.instance.mediaHandler?.detachCallbacks();
     // Always restore system bars and free rotation for the rest of the app.
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));

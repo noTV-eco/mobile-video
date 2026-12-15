@@ -8,6 +8,7 @@ import '../auth/sso_client.dart';
 import '../l10n/app_strings.dart';
 import '../models/video_models.dart';
 import '../services/video_notifications.dart';
+import '../services/video_continuity.dart';
 import '../theme.dart';
 import 'common.dart';
 import 'home_widgets.dart';
@@ -43,9 +44,32 @@ class _VideoHomeShellState extends State<VideoHomeShell> with SingleTickerProvid
   final _continueSectionKey = GlobalKey<ContinueSectionState>();
   int _indexAtPointerDown = 0;
   bool _signingOut = false;
+  bool _playerOpen = false;
+  VideoContinuity? _continuity;
+  Future<void>? _ready;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.sso.cookie == null) return;
+    final service = _continuity = VideoContinuity(
+      api: widget.api,
+      onIncoming: (snapshot, handoffId) {
+        if (!mounted || _playerOpen || _signingOut) return;
+        unawaited(_openVideo(
+          snapshot.videoAt(_continuity!.serverNow),
+          null,
+          incoming: snapshot,
+          handoffId: handoffId,
+        ));
+      },
+    );
+    _ready = service.start(userKey: widget.session.userKey);
+  }
 
   @override
   void dispose() {
+    _continuity?.dispose();
     _tabs.dispose();
     super.dispose();
   }
@@ -84,6 +108,7 @@ class _VideoHomeShellState extends State<VideoHomeShell> with SingleTickerProvid
   }
 
   Future<void> _signOut() async {
+    _signingOut = true;
     _popToShell();
     await widget.sso.logout();
     widget.onSignedOut();
@@ -93,27 +118,97 @@ class _VideoHomeShellState extends State<VideoHomeShell> with SingleTickerProvid
     unawaited(AccountSheet.show(context, session: widget.session, onSignOut: _signOut));
   }
 
-  Future<void> _openVideo(VideoItem v, String heroTag) async {
-    HapticFeedback.lightImpact();
-    FocusManager.instance.primaryFocus?.unfocus();
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        // The watch page is dark in both themes.
+  Future<void> _takeOver(ContinuitySnapshot snapshot) async {
+    try {
+      await _continuity?.takeOver(snapshot);
+    } catch (_) {
+      if (mounted) showAppSnack(context, AppStrings.of(context).tr('playback_failed'));
+    }
+  }
+
+  Future<void> _openVideo(
+    VideoItem v,
+    String? heroTag, {
+    ContinuitySnapshot? incoming,
+    String? handoffId,
+  }) async {
+    if (_playerOpen || _signingOut) return;
+    final current = _continuity?.remote.value;
+    if (incoming == null && current != null && current.itemId == v.id) {
+      await _takeOver(current);
+      return;
+    }
+    _playerOpen = true;
+    try {
+      await _ready;
+      if (!mounted || _signingOut) return;
+      HapticFeedback.lightImpact();
+      FocusManager.instance.primaryFocus?.unfocus();
+      final route = MaterialPageRoute<void>(
         builder: (_) => Theme(
           data: NoemtTheme.dark(),
           child: PlayerScreen(
             api: widget.api,
             video: v,
             heroTag: heroTag,
+            continuity: _continuity,
+            incoming: incoming,
+            handoffId: handoffId,
+            userKey: widget.session.userKey ?? '',
+            deviceId: _continuity?.deviceId ?? '',
+            deviceName: _continuity?.deviceName ?? 'noTV Video',
             onUnauthorized: () => unawaited(_handleUnauthorized()),
           ),
         ),
-      ),
-    );
+      );
+      await Navigator.of(context).push(route);
+      // Do not let an outgoing route's dispose release a newer player.
+      await route.completed;
+    } finally {
+      _playerOpen = false;
+    }
     if (!mounted) return;
+    unawaited(_continuity?.refresh());
     _continueKey.currentState?.refresh(silent: true);
     unawaited(_continueSectionKey.currentState?.reload());
   }
+
+  Widget _remoteVideo(AppStrings s, double pad) => ValueListenableBuilder<ContinuitySnapshot?>(
+    valueListenable: _continuity!.remote,
+    builder: (context, snapshot, _) {
+      if (snapshot == null) return const SizedBox.shrink();
+      final label = s.tr('take_over_action');
+      final device = s.tr(
+        snapshot.paused ? 'paused_on_device' : 'take_over_from_tv',
+        {'device': snapshot.sourceDeviceName},
+      );
+      return Material(
+        color: Theme.of(context).colorScheme.secondaryContainer,
+        child: InkWell(
+          onTap: () => _takeOver(snapshot),
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: pad, vertical: Insets.xs),
+            child: Row(
+              children: [
+                Tooltip(message: label, child: const Icon(Icons.play_circle_outline_rounded)),
+                const SizedBox(width: Insets.sm),
+                Expanded(
+                  child: Text(
+                    '${snapshot.title} · $device',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    semanticsLabel: '${snapshot.title}. $device. $label',
+                  ),
+                ),
+                const SizedBox(width: Insets.sm),
+                const Icon(Icons.chevron_right_rounded),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
 
   void _openSearch() {
     HapticFeedback.selectionClick();
@@ -261,6 +356,7 @@ class _VideoHomeShellState extends State<VideoHomeShell> with SingleTickerProvid
                 ),
               ),
             ),
+            if (_continuity != null) _remoteVideo(s, pad),
             Listener(
               onPointerDown: (_) => _indexAtPointerDown = _tabs.index,
               child: TabBar(

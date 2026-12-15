@@ -541,6 +541,13 @@ class ContinuityQueueItem {
   }
 }
 
+typedef VideoSessions = ({
+  List<ContinuitySession> sessions,
+  double serverTime,
+  bool hasPlayback,
+  ContinuitySnapshot? video,
+});
+
 class ContinuitySnapshot {
   const ContinuitySnapshot({
     this.mediaType = 'video',
@@ -569,6 +576,29 @@ class ContinuitySnapshot {
   final String sourceDeviceId;
   final String sourceDeviceName;
   final double updatedAt;
+
+  VideoItem videoAt(double now) => VideoItem(
+    id: itemId,
+    title: title,
+    channel: subtitle,
+    thumbnail: artworkUrl,
+    positionSec: livePositionSec(now),
+    durationSec: durationSec,
+  );
+
+  ContinuitySnapshot at(double now) => ContinuitySnapshot(
+    itemId: itemId,
+    title: title,
+    subtitle: subtitle,
+    artworkUrl: artworkUrl,
+    positionSec: livePositionSec(now),
+    durationSec: durationSec,
+    paused: paused,
+    userKey: userKey,
+    sourceDeviceId: sourceDeviceId,
+    sourceDeviceName: sourceDeviceName,
+    updatedAt: now,
+  );
 
   /// Estimates current playback position using the server clock.
   double livePositionSec(double serverNowSec) {

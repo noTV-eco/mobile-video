@@ -27,6 +27,7 @@ class VideoApi {
 
   final SsoClient _sso;
   final http.Client _http;
+  int _lastSentAt = 0;
   final Map<String, (DateTime, double)> _watchReported = {};
 
   Map<String, String> get authHeaders => _sso.authHeaders();
@@ -318,21 +319,31 @@ class VideoApi {
 
   // ---- noTV Continuity (/app/api/continuity/*) ----
 
-  Future<void> continuityHeartbeat({
+  Future<bool> continuityHeartbeat({
     required String deviceId,
     required String deviceName,
     String kind = 'phone',
     ContinuitySnapshot? snapshot,
+    bool play = false,
+    bool stopped = false,
   }) async {
-    await _postJson('/app/api/continuity/heartbeat', {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _lastSentAt = now > _lastSentAt ? now : _lastSentAt + 1;
+    final result = await _postJson('/app/api/continuity/heartbeat', {
+      'mediaType': 'video',
+      'sentAt': _lastSentAt,
+      if (stopped && snapshot == null) 'stopped': true,
+      if (play && snapshot != null && !snapshot.paused) 'intent': 'play',
       'deviceId': deviceId,
       'deviceName': deviceName,
       'kind': kind,
       'snapshot': snapshot?.toJson(),
     }, timeout: const Duration(seconds: 15));
+    if (result['pending'] == true || result['stale'] == true) return !play;
+    return result['granted'] != false;
   }
 
-  Future<({List<ContinuitySession> sessions, double serverTime})> continuitySessions({
+  Future<VideoSessions> continuitySessions({
     String deviceId = '',
   }) async {
     final qs = deviceId.isNotEmpty
@@ -344,17 +355,31 @@ class VideoApi {
         .map(ContinuitySession.fromJson)
         .toList();
     final serverTime = (d['serverTime'] as num?)?.toDouble() ?? 0.0;
-    return (sessions: list, serverTime: serverTime);
+    final playback = d['playback'];
+    final raw = playback is Map ? playback['video'] : null;
+    final video = raw is Map<String, dynamic> &&
+            raw['mediaType'] == 'video' &&
+            isValidVideoId(raw['itemId']?.toString() ?? '')
+        ? ContinuitySnapshot.fromJson(raw)
+        : null;
+    return (
+      sessions: list,
+      serverTime: serverTime,
+      video: video,
+      hasPlayback: playback is Map && playback.containsKey('video'),
+    );
   }
 
   Future<Map<String, dynamic>> continuityHandoff({
     required String targetDeviceId,
     required ContinuitySnapshot snapshot,
   }) async {
-    return _postJson('/app/api/continuity/handoff', {
+    final result = await _postJson('/app/api/continuity/handoff', {
       'targetDeviceId': targetDeviceId,
       'snapshot': snapshot.toJson(),
-    }, timeout: const Duration(seconds: 15));
+    }, timeout: const Duration(seconds: 32));
+    if (result['ok'] != true) throw const ApiException(409, 'Handoff failed');
+    return result;
   }
 
   Future<void> continuityQueueAdd({
@@ -373,10 +398,11 @@ class VideoApi {
     required String handoffId,
     required String deviceId,
   }) async {
-    await _postJson('/app/api/continuity/ack', {
+    final result = await _postJson('/app/api/continuity/ack', {
       'handoffId': handoffId,
       'deviceId': deviceId,
     }, timeout: const Duration(seconds: 10));
+    if (result['ok'] != true) throw const ApiException(409, 'Handoff expired');
   }
 
   // ---- TV Launcher remote fallback (/api/tv-launcher/*) ----
