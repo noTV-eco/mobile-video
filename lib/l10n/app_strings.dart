@@ -2,7 +2,7 @@ import 'dart:ui' show PlatformDispatcher;
 
 import 'package:material_ui/material_ui.dart';
 
-/// Account-driven EN / DE localization for noTV Video.
+/// Account-driven EN / DE / RU localization for noTV Video.
 class AppStrings {
   const AppStrings._(this.lang);
 
@@ -81,7 +81,7 @@ class AppStrings {
     'account_language': "Язык счета",
     'lang_en': "English",
     'lang_de': "Немецкий (Deutsch)",
-    'sponsorblock_auto_skip': "Сегменты спонсоров Auto-skip",
+    'sponsorblock_auto_skip': "Автоматически пропускать рекламу",
     'sponsorblock_subtitle': "Skip автоматически спонсирует интро, промо и аутрос",
     'device_label': "Устройство непрерывности",
     'test_notification': "Уведомление об испытаниях",
@@ -91,7 +91,7 @@ class AppStrings {
     'sign_out_confirm_body': "Вам нужно будет войти снова, чтобы посмотреть видео.",
     'cancel': "Отмена",
     'playback_failed': "Playback провалился",
-    'no_playable_stream': "Никакой игровой поток не возвращается",
+    'no_playable_stream': "Нет доступного видео для воспроизведения",
     'live_badge': "Жить",
     'history_synced': "История синхронизирована",
     'like': "Нравится",
@@ -110,6 +110,7 @@ class AppStrings {
     'tv_offline': "оффлайн",
     'tv_handoff_hint': "Продолжается в {time}",
     'tv_open_hint': "Открывается видео на ТВ",
+    'quality_auto': 'Автоматически',
     'quality': "Качество",
     'speed': "Скорость",
     'captions': "Подписи",
@@ -199,7 +200,7 @@ class AppStrings {
     'cancel_reply': "Отменить ответ",
     'clear_filter': "Чистый фильтр",
     'segments_heading': "Сегменты{count})",
-    'segments_auto_skip': "Сегменты автопробега",
+    'segments_auto_skip': "Автоматический пропуск фрагментов",
     'speed_normal': "Нормальный",
     'playback_error_title': "Это видео не может быть воспроизведено",
     'tv_sheet_hint': "Выберите телевизор, чтобы передать это видео.",
@@ -288,6 +289,7 @@ class AppStrings {
     'tv_offline': 'offline',
     'tv_handoff_hint': 'Continues at {time}',
     'tv_open_hint': 'Opens video on TV',
+    'quality_auto': 'Automatic',
     'quality': 'Quality',
     'speed': 'Speed',
     'captions': 'Captions',
@@ -466,6 +468,7 @@ class AppStrings {
     'tv_offline': 'offline',
     'tv_handoff_hint': 'Weiter ab {time}',
     'tv_open_hint': 'Video auf TV öffnen',
+    'quality_auto': 'Automatisch',
     'quality': 'Qualität',
     'speed': 'Geschwindigkeit',
     'captions': 'Untertitel',

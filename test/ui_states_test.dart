@@ -15,6 +15,7 @@ import 'package:noemt_video/models/video_models.dart';
 import 'package:noemt_video/ui/home_shell.dart';
 import 'package:noemt_video/ui/home_widgets.dart';
 import 'package:noemt_video/ui/login_screen.dart';
+import 'package:noemt_video/ui/player_screen.dart';
 
 const _session = SessionInfo(authenticated: true, email: 'me@noemt.dev', language: 'en');
 final _en = AppStrings.forLanguage('en');
@@ -69,6 +70,58 @@ void _ignoreImageErrors() {
 }
 
 void main() {
+  testWidgets('playback and quality are ready before the comments response', (tester) async {
+    _setSize(tester, const Size(390, 844));
+    _ignoreImageErrors();
+    final pending = Completer<http.Response>();
+    final caps = <String?>[];
+    final deps = _apiWith((req) async {
+      if (req.url.path.endsWith('/comments')) return pending.future;
+      if (req.url.path.endsWith('/resolve')) {
+        caps.add(req.url.queryParameters['height']);
+        return http.Response(jsonEncode({
+          'title': 'A test video',
+          'videoUrl': '/app/api/youtube/stream/video',
+          'audioUrl': '/app/api/youtube/stream/audio',
+          'adaptiveUrl': '/app/api/youtube/hls/master.m3u8',
+          'availableHeights': [360, 720, 1080],
+          'height': int.parse(caps.last!),
+          'duration': 240,
+        }), 200);
+      }
+      return http.Response('{}', 200);
+    });
+    await tester.pumpWidget(_app(PlayerScreen(
+      api: deps.api,
+      attachVideoPlayer: false,
+      video: const VideoItem(id: 'example1234', title: 'Video'),
+    )));
+    Future<void> transition() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+    }
+    await transition();
+    expect(pending.isCompleted, isFalse);
+    expect(find.byKey(const ValueKey('ready')), findsOneWidget);
+    final settings = find.byTooltip('${_en.tr('quality')} · ${_en.tr('speed')}');
+    await tester.tap(settings);
+    await transition();
+    expect(find.text(_en.tr('quality_auto')), findsOneWidget);
+    await tester.tap(find.text(_en.tr('quality')));
+    await transition();
+    await transition();
+    await tester.tap(find.text('360p'));
+    await transition();
+    await transition();
+    expect(caps, ['1080', '360']);
+    expect(tester.takeException(), isNull);
+    pending.complete(http.Response('{"comments":[]}', 200));
+    await transition();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await transition();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('feed shows skeletons while loading, then an empty state', (tester) async {
     _setSize(tester, const Size(400, 800));
     final gate = Completer<http.Response>();

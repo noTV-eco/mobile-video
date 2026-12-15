@@ -294,11 +294,31 @@ class AutoSubtitlesResult {
   }
 }
 
+// A master playlist carries its own audio. The original source pair remains
+// available for manual quality selection and devices that cannot play fMP4 HLS.
+class PlaybackSource {
+  const PlaybackSource({
+    required this.url,
+    this.audioUrl = '',
+    this.hls = false,
+    this.adaptive = false,
+  });
+
+  final String url;
+  final String audioUrl;
+  final bool hls;
+  final bool adaptive;
+  bool get separateAudio => audioUrl.isNotEmpty;
+}
+
+final _masterPath = RegExp(r'^/app/api/youtube/hls/[A-Za-z0-9_-]+[.]m3u8$');
+
 class ResolvedVideo {
   const ResolvedVideo({
     required this.id,
     required this.videoUrl,
     this.audioUrl = '',
+    this.adaptiveUrl = '',
     this.transport = 'progressive',
     this.title = '',
     this.channel = '',
@@ -318,6 +338,7 @@ class ResolvedVideo {
   final String id;
   final String videoUrl;
   final String audioUrl;
+  final String adaptiveUrl;
   final String transport;
   final String title;
   final String channel;
@@ -340,6 +361,17 @@ class ResolvedVideo {
   String get playbackAudioUrl =>
       (!isHls && audioUrl.isNotEmpty) ? resolveMediaUrl(audioUrl) : '';
   bool get hasSeparateAudio => playbackAudioUrl.isNotEmpty;
+
+  List<PlaybackSource> playbackSources({required bool automatic}) => [
+    if (automatic && _masterPath.hasMatch(adaptiveUrl))
+      PlaybackSource(
+        url: resolveMediaUrl(adaptiveUrl),
+        hls: true,
+        adaptive: true,
+      ),
+    if (playbackUrl.isNotEmpty)
+      PlaybackSource(url: playbackUrl, audioUrl: playbackAudioUrl, hls: isHls),
+  ];
 
   factory ResolvedVideo.fromJson(String fallbackId, Map<String, dynamic> j) {
     final rawVideo = (j['videoUrl'] ?? j['hlsUrl'] ?? j['streamUrl'] ?? j['url'] ?? '').toString();
@@ -370,6 +402,7 @@ class ResolvedVideo {
     return ResolvedVideo(
       id: (j['id'] ?? fallbackId).toString(),
       videoUrl: rawVideo,
+      adaptiveUrl: (j['adaptiveUrl'] ?? '').toString(),
       audioUrl: rawAudio,
       transport: transport,
       title: (j['title'] ?? '').toString(),

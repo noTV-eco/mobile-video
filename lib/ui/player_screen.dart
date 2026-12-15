@@ -84,7 +84,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _heldForVideo = false;
   late bool _skipSponsors = widget.skipSponsors;
 
-  int _selectedHeight = 1080;
+  int _selectedHeight = 0; // Automatic, up to 1080p.
+  bool _usingAdaptive = false;
+  bool _wantsPlayback = true;
+  int _extrasGeneration = 0;
   double _speed = 1.0;
   double _positionSec = 0.0;
   double _durationSec = 0.0;
@@ -143,154 +146,175 @@ class _PlayerScreenState extends State<PlayerScreen> {
       ? _resolved!.channel
       : widget.video.channel;
 
+  // Playback is independent of slow comment, transcript and rating requests.
+  // Never let a late response overwrite a newer sort, rating or caption choice.
+  void _loadExtras() {
+    final generation = ++_extrasGeneration;
+    final id = widget.video.id;
+    final sort = _commentSort;
+    bool current() => mounted && generation == _extrasGeneration;
+    unawaited(widget.api.sponsorSegments(id).then((value) {
+      if (current()) setState(() => _segments = value);
+    }));
+    unawaited(widget.api.rating(id).then((value) {
+      if (current() && _rating == null) setState(() => _rating = value);
+    }));
+    unawaited(widget.api.comments(id, sort: sort).then((value) {
+      if (current() && sort == _commentSort && !_commentsLoading && _comments.isEmpty) {
+        setState(() => _comments = value);
+      }
+    }).catchError((_) {}));
+    unawaited(widget.api.transcript(id).then((value) {
+      if (!current() || value == null || _subtitles != null || _subtitlesLoading) return;
+      setState(() {
+        _subtitles = value;
+        _selectedCaptionLang = value.language;
+      });
+    }).catchError((_) {}));
+  }
+
   Future<void> _init({
     int? height,
     bool refresh = false,
     double? resumeSec,
     bool autoPlay = true,
+    ResolvedVideo? directFallback,
   }) async {
     final gen = ++_loadGeneration;
     final targetHeight = height ?? _selectedHeight;
     final isInitial = _resolved == null;
-    if (mounted) {
-      setState(() {
-        if (isInitial || refresh) {
-          _loading = true;
-          _error = null;
-        } else {
-          _qualityBusy = true;
-        }
-      });
-    }
+    final automatic = targetHeight == 0;
+    bool current() => mounted && gen == _loadGeneration;
+    _wantsPlayback = autoPlay;
+    setState(() {
+      if (isInitial || refresh) {
+        _loading = true;
+        _error = null;
+      } else {
+        _qualityBusy = true;
+      }
+    });
 
+    var interrupted = false;
+    VideoPlayerController? prepared;
+    VideoPlayerController? sound;
     try {
-      final resolvedFuture = widget.api.resolveVideo(
-        widget.video.id,
-        height: targetHeight,
-        refresh: refresh,
+      final future = directFallback == null
+          ? widget.api.resolveVideo(
+              widget.video.id,
+              height: automatic ? 1080 : targetHeight,
+              refresh: refresh,
+            )
+          : Future.value(directFallback);
+      if (isInitial) _loadExtras();
+      final resolved = await future;
+      if (!mounted || !current()) return;
+      final sources = resolved.playbackSources(
+        automatic: automatic && directFallback == null,
       );
-
-      final Future<List<SponsorSegment>> segmentsFuture = isInitial
-          ? widget.api.sponsorSegments(widget.video.id)
-          : Future.value(_segments);
-      final Future<String?> ratingFuture = isInitial
-          ? widget.api.rating(widget.video.id)
-          : Future.value(_rating);
-      final Future<List<CommentItem>> commentsFuture = isInitial
-          ? widget.api
-                .comments(widget.video.id, sort: _commentSort)
-                .catchError((_) => <CommentItem>[])
-          : Future.value(_comments);
-      final Future<AutoSubtitlesResult?> transcriptFuture = isInitial
-          ? widget.api.transcript(widget.video.id).catchError((_) => null)
-          : Future.value(_subtitles);
-
-      final resolved = await resolvedFuture;
-      if (!mounted || gen != _loadGeneration) return;
-
-      final url = resolved.playbackUrl;
-      if (url.isEmpty) {
+      if (sources.isEmpty) {
         throw Exception(AppStrings.of(context).tr('no_playable_stream'));
       }
 
-      VideoPlayerController? nextCtrl;
-      VideoPlayerController? nextAudioCtrl;
-
+      var selected = sources.first;
       if (widget.attachVideoPlayer) {
-        final opts = VideoPlayerOptions(
-          mixWithOthers: resolved.hasSeparateAudio,
-        );
-        nextCtrl = VideoPlayerController.networkUrl(
-          Uri.parse(url),
-          formatHint: resolved.isHls ? VideoFormat.hls : null,
-          httpHeaders: widget.api.trustedHeadersFor(url),
-          videoPlayerOptions: opts,
-        );
-        if (resolved.hasSeparateAudio) {
-          final aUrl = resolved.playbackAudioUrl;
-          nextAudioCtrl = VideoPlayerController.networkUrl(
-            Uri.parse(aUrl),
-            httpHeaders: widget.api.trustedHeadersFor(aUrl),
+        for (final source in sources) {
+          if (!current()) return;
+          final opts = VideoPlayerOptions(mixWithOthers: source.separateAudio);
+          final video = VideoPlayerController.networkUrl(
+            Uri.parse(source.url),
+            formatHint: source.hls ? VideoFormat.hls : null,
+            httpHeaders: widget.api.trustedHeadersFor(source.url),
             videoPlayerOptions: opts,
           );
-        }
+          prepared = video;
+          try {
+            final audio = source.separateAudio
+                ? VideoPlayerController.networkUrl(
+                    Uri.parse(source.audioUrl),
+                    httpHeaders: widget.api.trustedHeadersFor(source.audioUrl),
+                    videoPlayerOptions: opts,
+                  )
+                : null;
+            sound = audio;
+            await Future.wait([
+              video.initialize(),
+              if (audio != null) audio.initialize(),
+            ], eagerError: true).timeout(Duration(seconds: source.adaptive ? 12 : 40));
+            if (!current()) return;
 
-        await Future.wait([
-          nextCtrl.initialize(),
-          if (nextAudioCtrl != null) nextAudioCtrl.initialize(),
-        ]);
-        if (!mounted || gen != _loadGeneration) {
-          await nextCtrl.dispose();
-          await nextAudioCtrl?.dispose();
-          return;
-        }
-
-        final seekTarget =
-            resumeSec ?? (isInitial ? widget.video.positionSec : _positionSec);
-        if (!resolved.isLive && seekTarget > 2.0) {
-          final d = Duration(milliseconds: (seekTarget * 1000).round());
-          await nextCtrl.seekTo(d);
-          await nextAudioCtrl?.seekTo(d);
-        }
-        await nextCtrl.setPlaybackSpeed(_speed);
-        await nextAudioCtrl?.setPlaybackSpeed(_speed);
-        final vol = _muted ? 0.0 : 1.0;
-        await nextCtrl.setVolume(resolved.hasSeparateAudio ? 0.0 : vol);
-        await nextAudioCtrl?.setVolume(vol);
-
-        if (autoPlay) {
-          await nextCtrl.play();
-          await nextAudioCtrl?.play();
+            // During a quality change the outgoing controller keeps advancing.
+            final seekTarget = isInitial || directFallback != null
+                ? (resumeSec ?? _positionSec)
+                : (_controller?.value.position.inMilliseconds ?? (_positionSec * 1000).round()) / 1000;
+            if (!resolved.isLive && seekTarget > 0) {
+              final position = Duration(milliseconds: (seekTarget * 1000).round());
+              await video.seekTo(position);
+              await audio?.seekTo(position);
+            }
+            await video.setPlaybackSpeed(_speed);
+            await audio?.setPlaybackSpeed(_speed);
+            final vol = _muted ? 0.0 : 1.0;
+            await video.setVolume(source.separateAudio ? 0.0 : vol);
+            await audio?.setVolume(vol);
+            selected = source;
+            break;
+          } catch (_) {
+            await video.dispose();
+            await sound?.dispose();
+            prepared = null;
+            sound = null;
+            if (source == sources.last) rethrow;
+          }
         }
       }
-
+      if (!current()) return;
       final oldCtrl = _controller;
       final oldAudio = _audioController;
+      final nextCtrl = prepared;
+      final nextAudio = sound;
+      if (oldCtrl != null && oldCtrl.value.isInitialized && !oldCtrl.value.hasError) {
+        interrupted = oldCtrl.value.isPlaying;
+        await oldCtrl.pause();
+      }
+      if (oldAudio != null && oldAudio.value.isInitialized && !oldAudio.value.hasError) {
+        await oldAudio.pause();
+      }
+      if (!current()) return;
+      if (_wantsPlayback) {
+        await nextCtrl?.play();
+        if (!current()) return;
+        if (_wantsPlayback) await nextAudio?.play();
+        if (!_wantsPlayback) {
+          await nextCtrl?.pause();
+          await nextAudio?.pause();
+        }
+      }
+      if (!current()) return;
       _controller = nextCtrl;
-      _audioController = nextAudioCtrl;
+      _audioController = nextAudio;
+      prepared = null;
+      sound = null;
       _heldForAudio = false;
       _heldForVideo = false;
-      await oldCtrl?.dispose();
-      await oldAudio?.dispose();
-
-      final sideResults = await Future.wait([
-        segmentsFuture,
-        ratingFuture,
-        commentsFuture,
-        transcriptFuture,
-      ]);
-      if (!mounted || gen != _loadGeneration) return;
-
-      final segments = sideResults[0] as List<SponsorSegment>;
-      final rating = sideResults[1] as String?;
-      final comments = sideResults[2] as List<CommentItem>;
-      final existingTranscript = sideResults[3] as AutoSubtitlesResult?;
-
-      if (nextCtrl != null) {
-        _bindMediaHandler(nextCtrl);
-      }
-
+      _usingAdaptive = selected.adaptive;
+      unawaited(oldCtrl?.dispose());
+      unawaited(oldAudio?.dispose());
+      if (nextCtrl != null) _bindMediaHandler(nextCtrl);
       _tick ??= Timer.periodic(
         const Duration(milliseconds: 500),
         (_) => _onPlaybackTick(),
       );
-
       setState(() {
         _resolved = resolved;
-        _selectedHeight = resolved.height > 0 ? resolved.height : targetHeight;
-        _segments = segments;
-        _rating = rating;
-        _comments = comments;
-        if (existingTranscript != null) {
-          _subtitles = existingTranscript;
-          _selectedCaptionLang = existingTranscript.language;
-        }
+        _selectedHeight = automatic ? 0 : (resolved.height > 0 ? resolved.height : targetHeight);
         if (resolved.durationSec > 0) {
           _durationSec = resolved.durationSec;
-        } else if (nextCtrl != null &&
-            nextCtrl.value.duration > Duration.zero) {
+        } else if (nextCtrl != null && nextCtrl.value.duration > Duration.zero) {
           _durationSec = nextCtrl.value.duration.inMilliseconds / 1000.0;
         }
+        _bufferedSec = 0;
+        _isBuffering = false;
         _isPlaying = nextCtrl?.value.isPlaying ?? false;
         _loading = false;
         _qualityBusy = false;
@@ -299,14 +323,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _scheduleHideControls();
       unawaited(_sendContinuityHeartbeat(force: true));
     } on UnauthorizedException {
-      if (mounted) {
+      if (mounted && current()) {
         widget.onUnauthorized?.call();
-        Navigator.of(context).maybePop();
+        if (mounted) Navigator.of(context).maybePop();
       }
     } catch (e) {
-      if (!mounted || gen != _loadGeneration) return;
+      if (!mounted || !current()) return;
+      final failedSwitch = !isInitial && !refresh && directFallback == null;
+      if (failedSwitch && interrupted && _wantsPlayback) {
+        await prepared?.dispose();
+        await sound?.dispose();
+        prepared = null;
+        sound = null;
+        if (!mounted || !current()) return;
+        if (_wantsPlayback) await _play();
+        if (!mounted || !current()) return;
+      }
       setState(() {
-        if (isInitial || refresh) {
+        if (!failedSwitch) {
           _error = friendlyError(e, AppStrings.of(context));
         } else {
           showAppSnack(context, friendlyError(e, AppStrings.of(context)));
@@ -314,6 +348,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
         _loading = false;
         _qualityBusy = false;
       });
+    } finally {
+      // Aborted resolution changes and a closed screen own no player handles.
+      await prepared?.dispose();
+      await sound?.dispose();
     }
   }
 
@@ -334,30 +372,37 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _play() async {
+    _wantsPlayback = true;
     final c = _controller;
     if (c == null || !c.value.isInitialized) return;
     _heldForAudio = false;
     _heldForVideo = false;
     await c.play();
+    if (!mounted || !_wantsPlayback || _controller != c) return;
     final a = _audioController;
     if (a != null && a.value.isInitialized) {
       await a.seekTo(c.value.position);
+      if (!mounted || !_wantsPlayback || _controller != c) return;
       await a.play();
     }
-    if (mounted) setState(() => _isPlaying = true);
+    if (!mounted || !_wantsPlayback || _controller != c) return;
+    setState(() => _isPlaying = true);
     _setWakelock(true);
     _scheduleHideControls();
     unawaited(_sendContinuityHeartbeat(force: true));
   }
 
   Future<void> _pause() async {
+    _wantsPlayback = false;
     final c = _controller;
     if (c == null || !c.value.isInitialized) return;
     _heldForAudio = false;
     _heldForVideo = false;
     await c.pause();
+    if (!mounted || _wantsPlayback || _controller != c) return;
     await _audioController?.pause();
-    if (mounted) setState(() => _isPlaying = false);
+    if (!mounted || _wantsPlayback || _controller != c) return;
+    setState(() => _isPlaying = false);
     _setWakelock(false);
     _hideControlsTimer?.cancel();
     if (mounted) setState(() => _controlsVisible = true);
@@ -596,18 +641,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   Future<void> _onPlaybackTick() async {
     final c = _controller;
-    if (c == null || !c.value.isInitialized) return;
+    if (!mounted || c == null || _loading || _qualityBusy || _error != null) return;
     final val = c.value;
-    if (val.hasError && _error == null && mounted) {
-      setState(
-        () => _error =
-            val.errorDescription ??
-            AppStrings.of(context).tr('playback_failed'),
-      );
+    final a = _audioController;
+    if (val.hasError || (a?.value.hasError ?? false)) {
+      if (_usingAdaptive && _resolved != null) {
+        _usingAdaptive = false;
+        await _init(
+          directFallback: _resolved,
+          resumeSec: _positionSec,
+          autoPlay: _wantsPlayback,
+        );
+      } else {
+        _setWakelock(false);
+        setState(() => _error = AppStrings.of(context).tr('playback_failed'));
+      }
       return;
     }
+    if (!val.isInitialized) return;
 
-    final a = _audioController;
     final posSec = val.position.inMilliseconds / 1000.0;
     final durSec = val.duration > Duration.zero
         ? val.duration.inMilliseconds / 1000.0
@@ -619,22 +671,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
     // Keep split video + audio controllers synchronized.
     if (a != null && a.value.isInitialized) {
+      bool canResume() => mounted && _wantsPlayback && _controller == c && !_qualityBusy;
       final aVal = a.value;
       if (aVal.isBuffering && val.isPlaying && !_heldForAudio) {
         _heldForAudio = true;
         await c.pause();
-      } else if (!aVal.isBuffering && _heldForAudio) {
+      } else if (_wantsPlayback && !aVal.isBuffering && _heldForAudio) {
         _heldForAudio = false;
         await a.seekTo(val.position);
+        if (!canResume()) return;
         await c.play();
-        if (!aVal.isPlaying) await a.play();
+        if (!aVal.isPlaying && canResume()) await a.play();
       } else if (val.isBuffering && aVal.isPlaying && !_heldForVideo) {
         _heldForVideo = true;
         await a.pause();
       } else if (!val.isBuffering && _heldForVideo) {
         _heldForVideo = false;
         await a.seekTo(val.position);
-        if (val.isPlaying) await a.play();
+        if (val.isPlaying && canResume()) await a.play();
       } else if (val.isPlaying &&
           aVal.isPlaying &&
           !val.isBuffering &&
@@ -651,13 +705,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
           !aVal.isBuffering &&
           !_heldForVideo) {
         await a.seekTo(val.position);
-        await a.play();
+        if (canResume()) await a.play();
       }
     }
 
-    final playing = val.isPlaying || _heldForAudio;
+    final playing = _wantsPlayback && (c.value.isPlaying || _heldForAudio);
     final buffering = val.isBuffering || (a?.value.isBuffering ?? false);
 
+    if (!mounted || c != _controller || _qualityBusy) return;
     if (mounted) {
       setState(() {
         _positionSec = posSec;
@@ -1162,7 +1217,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   String _qualityLabel(int h) =>
-      '${h}p${h >= 2160
+      h == 0 ? AppStrings.of(context).tr('quality_auto') : '${h}p${h >= 2160
           ? ' 4K'
           : h >= 1080
           ? ' HD'
@@ -1188,13 +1243,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
             ListTile(
               leading: const Icon(Icons.high_quality_outlined),
               title: Text(s.tr('quality')),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(_qualityLabel(_selectedHeight)),
-                  const Icon(Icons.chevron_right_rounded),
-                ],
-              ),
+              subtitle: Text(_qualityLabel(_selectedHeight)),
+              trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () => Navigator.pop(ctx, 'quality'),
             ),
             ListTile(
@@ -1260,7 +1310,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
             title: s.tr('quality'),
             icon: Icons.high_quality_outlined,
           ),
-          for (final h in heights)
+          for (final h in [0, ...heights])
             ListTile(
               selected: h == _selectedHeight,
               title: Text(_qualityLabel(h)),
@@ -1272,6 +1322,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ],
       ),
     );
+    if (!mounted) return;
     if (chosen != null && chosen != _selectedHeight) {
       HapticFeedback.selectionClick();
       await _init(
@@ -1315,6 +1366,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   void dispose() {
+    _loadGeneration++;
+    _extrasGeneration++;
     _tick?.cancel();
     _hudTimer?.cancel();
     _hideControlsTimer?.cancel();
